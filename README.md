@@ -1,62 +1,104 @@
 # InDivízia
 
-App para dividir gastos grupales (la vaca) y calcular quién le transfiere a quién, con el mínimo de pagos.
+Aplicación para dividir gastos grupales ("la vaca") y calcular quién le transfiere a quién con el mínimo número de pagos. No requiere base de datos.
 
-## Estructura
+## Estructura del Proyecto
 
-Todos los proyectos viven en `src/`:
+Todos los proyectos viven dentro de `src/`:
 
-```
+```text
 src/
   InDivizia.Domain/              Entidades (gasto, cuota, transferencia)
   InDivizia.Application/         Lógica para calcular la división
-  InDivizia.Application.Tests/   Pruebas del cálculo
-  InDivizia.Api/                 API ASP.NET (`POST /api/split`)
-  indivizia-frontend/            Interfaz Vite (HTML, JS y CSS)
+  InDivizia.Application.Tests/   Pruebas unitarias del cálculo
+  InDivizia.Api/                 API ASP.NET Core (`POST /api/split`)
+  indivizia-frontend/            Interfaz web con Vite (HTML, JS y CSS)
 ```
 
-La solución `InDivizia.slnx` está en la raíz.
+La solución `InDivizia.slnx` se encuentra en la raíz.
 
 ## Requisitos
 
 - .NET 10 SDK
-- Node.js 22 (solo para el frontend en desarrollo)
+- Node.js 20+ y `npm`
 
-## Desarrollo local
+---
 
-Backend en el puerto `5059`:
+## Cómo encender el proyecto paso a paso (Desarrollo con 2 terminales)
+
+Usa comandos cortos entrando a cada carpeta para evitar que la terminal corte las líneas al pegar.
+
+### Terminal 1: Encender el Backend (API en el puerto `5059`)
+
+1. Entra a la carpeta de la API:
+   ```bash
+   cd ~/RiderProjects/artyomalvarez-Ind-v-z-/src/InDivizia.Api
+   ```
+
+2. Ejecuta el servidor:
+   ```bash
+   dotnet run
+   ```
+
+- **API**: `http://localhost:5059`
+- **Swagger UI**: `http://localhost:5059/swagger`
+
+---
+
+### Terminal 2: Encender el Frontend (Vite en el puerto `5173`)
+
+Deja la Terminal 1 corriendo, abre una **segunda pestaña o ventana de terminal** y ejecuta:
+
+1. Entra a la carpeta del frontend:
+   ```bash
+   cd ~/RiderProjects/artyomalvarez-Ind-v-z-/src/indivizia-frontend
+   ```
+
+2. Instala las dependencias (solo hace falta la primera vez):
+   ```bash
+   npm install
+   ```
+
+3. Levanta el servidor de desarrollo de Vite:
+   ```bash
+   npm run dev
+   ```
+
+4. Abre en tu navegador la URL que muestra Vite:
+   - **Frontend Web**: `http://localhost:5173`
+
+*(Vite redirige automáticamente las peticiones `/api` al backend en `http://localhost:5059`).*
+
+---
+
+## Opción Alternativa: Encender todo en 1 sola terminal (API + Frontend juntos en `5059`)
+
+Si prefieres compilar el frontend dentro de `wwwroot` para que `dotnet run` sirva tanto la página web como la API en el mismo puerto (`http://localhost:5059`):
 
 ```bash
-dotnet run --project src/InDivizia.Api --launch-profile http
-```
-
-Frontend (en otra terminal):
-
-```bash
-cd src/indivizia-frontend
+cd ~/RiderProjects/artyomalvarez-Ind-v-z-/src/indivizia-frontend
 npm install
-npm run dev
+npm run build
+cp -r dist/* ../InDivizia.Api/wwwroot/
+cd ../InDivizia.Api
+dotnet run
 ```
 
-El navegador usa `/api`. Vite reenvía esas solicitudes al backend.
+Con esto puedes abrir todo directamente en **`http://localhost:5059`**.
 
-Si el API está en otra dirección, creá `src/indivizia-frontend/.env.local`:
+---
 
-```env
-VITE_API_PROXY_TARGET=http://192.168.1.20:5059
-```
-
-## Tests
+## Ejecutar pruebas unitarias
 
 ```bash
-dotnet test InDivizia.slnx
+cd ~/RiderProjects/artyomalvarez-Ind-v-z-
+dotnet test
 ```
 
-## Docker
-
-El contenedor construye el frontend, lo copia a `wwwroot` y sirve API + interfaz en el puerto `8080`:
+## Ejecutar con Docker
 
 ```bash
+cd ~/RiderProjects/artyomalvarez-Ind-v-z-
 docker build -t indivizia .
 docker run --rm -p 8080:8080 indivizia
 ```
