@@ -1,0 +1,813 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Divide gastos grupales y simplifica las transferencias." />
+    <meta name="theme-color" content="#6344f5" />
+    <title>InDivizia</title>
+    <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png?v=3" />
+    <link rel="icon" type="image/x-icon" href="/favicon.ico?v=3" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=3" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div class="app-layout">
+      <!-- Sidebar de escritorio -->
+      <aside class="sidebar" aria-label="Menú lateral">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <img src="/logo.png?v=3" alt="" class="brand-logo-img" width="46" height="46" />
+          </span>
+          <div class="brand-copy">
+            <span class="brand-name">InDivizia</span>
+            <span class="brand-tagline">JUNTOS, TODO ES MÁS FÁCIL</span>
+          </div>
+        </div>
+
+        <p class="sidebar-section-label">MENÚ PRINCIPAL</p>
+        <nav class="sidebar-nav" aria-label="Navegación principal de escritorio">
+          <button class="sidebar-link active" data-view="inicio" type="button" aria-current="page">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M3 10.5 12 3l9 7.5" />
+              <path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5" />
+              <path d="M9.5 21v-6h5v6" />
+            </svg>
+            Inicio
+          </button>
+          <button class="sidebar-link" data-view="vacas" type="button">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M4 4h16v16H4z" />
+              <path d="M9.5 9.5h5v5h-5z" />
+            </svg>
+            Mis vacas
+          </button>
+          <button class="sidebar-link" data-view="actividad" type="button">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z" />
+              <path d="M12 6v6l4 2" />
+            </svg>
+            Actividad
+          </button>
+          <button class="sidebar-link" data-view="estadisticas" type="button">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M4 5h16M4 10h16M4 15h16M4 20h16" />
+              <path d="M8 5v15" />
+            </svg>
+            Estadísticas
+          </button>
+        </nav>
+
+        <div class="sidebar-help">
+          <strong>¿Necesitas una mano?</strong>
+          <p>Aprende a dividir gastos y organizar tu próxima vaca.</p>
+          <button id="btnVerGuia" class="soft-brand-button compact-btn" type="button">
+            Ver guía rápida
+          </button>
+        </div>
+      </aside>
+
+      <div class="app-main">
+        <!-- Barra superior móvil -->
+        <header class="mobile-topbar">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">
+            <img src="/logo.png?v=3" alt="" class="brand-logo-img" width="46" height="46" />
+          </span>
+            <div class="brand-copy">
+              <span class="brand-name">InDivizia</span>
+              <span class="brand-tagline">TU VACA, MÁS FÁCIL</span>
+            </div>
+          </div>
+          <button id="btnNuevoEvento" class="icon-button" type="button" aria-label="Administrar eventos">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none" />
+              <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+              <circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none" />
+            </svg>
+          </button>
+        </header>
+
+        <!-- Barra superior móvil para sub-vistas (Mis vacas, Actividad, Estadísticas) -->
+        <header id="mobileSubbar" class="mobile-subbar" hidden>
+          <button id="btnMobileBack" class="icon-button mobile-back-btn" type="button" aria-label="Volver al inicio">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+          </button>
+          <div class="mobile-subbar-copy">
+            <h2 id="mobileSubbarTitle" class="mobile-subbar-title">Mis vacas</h2>
+            <p id="mobileSubbarSubtitle" class="mobile-subbar-subtitle">Modo Vaca Masiva</p>
+          </div>
+          <button id="btnMobileSwitchVaca" class="icon-button" type="button" aria-label="Cambiar vaca" hidden>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="m7 15 5 5 5-5M7 9l5-5 5 5" />
+            </svg>
+          </button>
+        </header>
+
+        <main class="app-shell">
+          <!-- VISTA: INICIO (Dashboard) -->
+          <section id="viewInicio" class="view-section" data-view-panel="inicio">
+            <div class="dashboard-header">
+              <div>
+                <h1 id="greetingTitle" class="page-title">¡Hola! 👋</h1>
+                <p class="view-subtitle">Aquí tienes el resumen de tus gastos compartidos.</p>
+              </div>
+              <span id="statusPill" class="status-pill">
+                <span class="status-dot" aria-hidden="true"></span>
+                <span id="statusBadgeText">Todo bajo control</span>
+              </span>
+            </div>
+
+            <!-- Hero móvil (estilo Nequi) -->
+            <div class="mobile-hero-card">
+              <span class="hero-label">TOTAL DE GASTOS</span>
+              <strong id="heroTotalGastado" class="hero-amount">$ 0,00</strong>
+              <div class="hero-footer">
+                <span id="heroVacasResumen" class="hero-meta">En 1 vaca activa</span>
+                <button id="btnHeroVerResumen" class="hero-pill-btn" type="button">
+                  Ver resumen
+                </button>
+              </div>
+            </div>
+
+            <!-- Accesos rápidos móvil -->
+            <section class="mobile-quick-actions" aria-label="Accesos rápidos">
+              <h2 class="section-heading">Accesos rápidos</h2>
+              <div class="quick-actions-grid">
+                <button id="btnQuickCrearVaca" class="quick-action-tile" type="button">
+                  <span class="quick-tile-icon tone-brand" aria-hidden="true">
+                    <svg class="icon" viewBox="0 0 24 24" focusable="false">
+                      <path d="M12 5v14M5 12h14" />
+                    </svg>
+                  </span>
+                  <span>Crear vaca</span>
+                </button>
+                <button id="btnQuickAgregarGasto" class="quick-action-tile" type="button">
+                  <span class="quick-tile-icon tone-brand" aria-hidden="true">
+                    <svg class="icon" viewBox="0 0 24 24" focusable="false">
+                      <path d="M7 17 17 7M8 7h9v9" />
+                    </svg>
+                  </span>
+                  <span>Agregar gasto</span>
+                </button>
+                <button id="btnQuickParticipantes" class="quick-action-tile" type="button">
+                  <span class="quick-tile-icon tone-brand" aria-hidden="true">
+                    <svg class="icon" viewBox="0 0 24 24" focusable="false">
+                      <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                      <circle cx="12" cy="7" r="4" />
+                    </svg>
+                  </span>
+                  <span>Participantes</span>
+                </button>
+              </div>
+            </section>
+
+            <!-- KPIs de escritorio -->
+            <section class="desktop-kpi-section" aria-label="Resumen general">
+              <div class="section-header-row">
+                <div>
+                  <h2 class="section-heading">Resumen general</h2>
+                  <p class="section-subtitle">Tus números, de un vistazo.</p>
+                </div>
+              </div>
+              <div id="dashboardKpiGrid" class="kpi-grid"></div>
+            </section>
+
+            <!-- Tus vacas -->
+            <section class="dashboard-vacas-section" aria-label="Tus vacas">
+              <div class="section-header-row">
+                <div>
+                  <h2 class="section-heading">Tus vacas</h2>
+                  <p class="section-subtitle desktop-only-text">Continúa donde lo dejaste.</p>
+                </div>
+                <button id="btnVerTodasVacas" class="link-button" type="button">
+                  Ver todas
+                  <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path d="M5 12h14m-6-6 6 6-6 6" />
+                  </svg>
+                </button>
+              </div>
+              <div id="dashboardVacasGrid" class="vacas-grid"></div>
+            </section>
+
+            <!-- Actividad reciente + Panel ¿Qué quieres hacer? -->
+            <section class="dashboard-bottom-grid" aria-label="Actividad reciente y acciones">
+              <div class="dashboard-activity-col">
+                <div class="section-header-row">
+                  <div>
+                    <h2 class="section-heading">Actividad reciente</h2>
+                    <p class="section-subtitle">Los últimos movimientos de tus grupos.</p>
+                  </div>
+                </div>
+                <div id="dashboardActivityList" class="card activity-card"></div>
+              </div>
+
+              <aside class="card quick-panel">
+                <div>
+                  <h2 class="section-heading">¿Qué quieres hacer?</h2>
+                  <p class="section-subtitle">Empieza en un solo toque.</p>
+                </div>
+                <button id="btnDashCrearVaca" class="primary-button" type="button">
+                  <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                  Crear una vaca
+                </button>
+                <button id="btnDashRegistrarGasto" class="soft-brand-button" type="button">
+                  <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                  Registrar un gasto
+                </button>
+                <div class="mint-banner">Divide gastos sin complicaciones</div>
+              </aside>
+            </section>
+          </section>
+
+          <!-- VISTA: MIS VACAS (Workspace de gastos y liquidación) -->
+          <section id="viewVacas" class="view-section" data-view-panel="vacas" hidden>
+            <div class="workspace-header">
+              <div>
+                <h2 class="page-title">Mis vacas</h2>
+                <p id="modeLabel" class="view-subtitle">Modo Vaca Masiva</p>
+              </div>
+              <button id="btnCambiarEvento" class="secondary-button compact" type="button">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="m7 15 5 5 5-5M7 9l5-5 5 5" />
+                </svg>
+                Cambiar vaca
+              </button>
+            </div>
+
+            <div id="vacaSwitcherBar" class="vaca-switcher-bar" role="group" aria-label="Cambiar rápidamente de vaca"></div>
+
+            <div class="workspace-top-row">
+              <section id="eventSummary" class="card event-summary">
+                <div class="section-row">
+                  <span id="badgePersonas" class="badge">👥 0/10 personas</span>
+                </div>
+                <div class="event-heading">
+                  <div>
+                    <h3 id="nombreEvento">Mi primera vaca</h3>
+                    <span>Evento actual</span>
+                  </div>
+                  <div class="numeric-summary">
+                    <span>Fondo actual</span>
+                    <strong id="pozoActual">$ 0,00</strong>
+                  </div>
+                </div>
+                <div class="event-ratio">
+                  <span><i class="dot paid" aria-hidden="true"></i><strong id="cantidadCompradores">0</strong> pagaron gastos</span>
+                  <span><i class="dot consumers" aria-hidden="true"></i><strong id="cantidadNoCompraron">0</strong> solo consumen</span>
+                </div>
+              </section>
+
+              <section class="card mode-switch-card" aria-label="Modo de división">
+                <div class="mode-switch-track">
+                  <button id="btnModoSimple" type="button" aria-pressed="false">Modo simple</button>
+                  <button id="btnModoMasivo" type="button" class="active" aria-pressed="true">
+                    Vaca masiva <span class="mode-dot" aria-hidden="true"></span>
+                  </button>
+                </div>
+                <p id="modeDescription" class="mode-switch-desc">La vaca masiva es ideal para grupos donde muchos consumen y pocos pagan.</p>
+              </section>
+            </div>
+
+            <div class="workspace-grid">
+              <section id="gastos" class="card">
+                <div class="section-title">
+                  <span class="step" aria-hidden="true">1</span>
+                  <div>
+                    <h3>Agregar gasto</h3>
+                    <p>Registra a cada persona que pagó una compra.</p>
+                  </div>
+                </div>
+
+                <form id="expenseForm" class="form-grid">
+                  <div id="quickPayerChips" class="full quick-chips-wrap" hidden>
+                    <span class="quick-chips-label">Elegir rápido:</span>
+                    <div id="quickPayerChipsRow" class="quick-chips-row"></div>
+                  </div>
+                  <label class="field-pair">
+                    ¿Quién pagó?
+                    <input id="inputPaidBy" type="text" autocomplete="off" maxlength="100" placeholder="Ej: Lucas" required />
+                  </label>
+                  <label class="field-pair">
+                    Descripción
+                    <input id="inputDescription" type="text" autocomplete="off" maxlength="200" placeholder="Ej: Carne para el asado" />
+                  </label>
+                  <fieldset id="categoryPills" class="full category-field">
+                    <legend>Categoría</legend>
+                    <div class="pills">
+                      <button class="pill" data-value="Herramientas" type="button" aria-pressed="false">🔧 Herramientas</button>
+                      <button class="pill" data-value="Insumos" type="button" aria-pressed="true">📇 Insumos</button>
+                      <button class="pill" data-value="Pasajes" type="button" aria-pressed="false">🚗 Pasajes</button>
+                      <button class="pill" data-value="Otros" type="button" aria-pressed="false">📦 Otros</button>
+                    </div>
+                  </fieldset>
+                  <label>
+                    Monto
+                    <input id="inputAmount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0,00" required />
+                  </label>
+                  <label>
+                    Llave o cuenta (opcional)
+                    <input id="inputAlias" type="text" autocomplete="off" placeholder="Ej: @lucas o celular" />
+                  </label>
+                  <div id="quickAmountChips" class="full quick-chips-row" role="group" aria-label="Montos rápidos">
+                    <button class="quick-chip" data-set="0" type="button">$ 0</button>
+                    <button class="quick-chip" data-add="10000" type="button">+$ 10.000</button>
+                    <button class="quick-chip" data-add="20000" type="button">+$ 20.000</button>
+                    <button class="quick-chip" data-add="50000" type="button">+$ 50.000</button>
+                    <button class="quick-chip" data-add="100000" type="button">+$ 100.000</button>
+                  </div>
+                  <div class="form-actions full">
+                    <button id="btnAgregarGasto" class="primary-button" type="submit">
+                      <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M12 5v14M5 12h14" />
+                      </svg>
+                      <span id="btnAgregarGastoTexto">Agregar gasto</span>
+                    </button>
+                    <button id="btnCancelarEdicion" class="secondary-button" type="button" hidden>
+                      Cancelar edición
+                    </button>
+                  </div>
+                </form>
+
+                <div class="list-header">
+                  <div class="list-header-left">
+                    <span>Gastos cargados (<strong id="countGastos">0</strong>)</span>
+                    <button id="btnFiltrarNombres" class="filter-expenses-btn" type="button" aria-expanded="false" title="Filtrar la lista por nombre" hidden>
+                      <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M3 6h18M7 12h10M10 18h4" />
+                      </svg>
+                      Filtrar
+                    </button>
+                    <button id="btnLimpiarGastos" class="clear-expenses-btn" type="button" title="Borrar todos los gastos cargados" hidden>
+                      <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />
+                      </svg>
+                      Limpiar gastos
+                    </button>
+                  </div>
+                  <strong id="subtotalValue">$ 0,00</strong>
+                </div>
+                <div id="filtroNombresPanel" class="name-filter" hidden>
+                  <div class="name-filter-row">
+                    <label class="sr-only" for="inputFiltroNombre">Filtrar por nombre</label>
+                    <input
+                      id="inputFiltroNombre"
+                      type="search"
+                      autocomplete="off"
+                      placeholder="Escribe un nombre..."
+                    />
+                    <button id="btnQuitarFiltro" class="secondary-button compact" type="button" hidden>
+                      Quitar
+                    </button>
+                  </div>
+                  <div id="nameFilterChips" class="name-filter-chips" hidden></div>
+                </div>
+                <div id="expensesList" class="scroll-list empty-list">
+                  <p>Todavía no has agregado gastos.</p>
+                </div>
+              </section>
+
+              <div class="workspace-side-col">
+                <section id="batchSection" class="batch-card">
+                  <div class="section-title dark">
+                    <span class="batch-icon" aria-hidden="true">
+                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                        <circle cx="9" cy="7" r="4" />
+                        <path d="M19 8v6M22 11h-6" />
+                      </svg>
+                    </span>
+                    <div>
+                      <h3>Agregar los que no compraron</h3>
+                      <p>Pega todos los nombres separados por comas.</p>
+                    </div>
+                  </div>
+                  <label class="sr-only" for="inputNoCompraron">Nombres separados por comas</label>
+                  <textarea
+                    id="inputNoCompraron"
+                    rows="3"
+                    placeholder="Leonardo, Ash, Felipe, Martina..."
+                  ></textarea>
+                  <div class="button-row">
+                    <button id="btnPegarNombres" class="dark-button" type="button">
+                      <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <rect x="8" y="2" width="8" height="4" rx="1" />
+                        <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+                      </svg>
+                      Pegar
+                    </button>
+                    <button id="btnAgregarNoCompraron" class="dark-button grow" type="button">
+                      <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="m18 6-9.5 9.5L4 11M22 10l-9.5 9.5" />
+                      </svg>
+                      Agregar lote
+                    </button>
+                    <button id="btnLimpiarNombres" class="dark-button" type="button">Limpiar</button>
+                  </div>
+
+                  <div class="batch-divider"><span>o simplemente por cantidad</span></div>
+
+                  <div class="batch-by-count">
+                    <label for="inputCantidadNoCompraron">¿Cuántos solo consumen y no pagaron nada?</label>
+                    <div id="quickGuestPresets" class="guest-presets-row" role="group" aria-label="Agregar invitados rápido">
+                      <button class="guest-preset-btn" data-count="1" type="button">+1</button>
+                      <button class="guest-preset-btn" data-count="2" type="button">+2</button>
+                      <button class="guest-preset-btn" data-count="5" type="button">+5</button>
+                      <button class="guest-preset-btn" data-count="10" type="button">+10</button>
+                    </div>
+                    <div class="count-input-row">
+                      <input
+                        type="number"
+                        id="inputCantidadNoCompraron"
+                        min="1"
+                        max="500"
+                        placeholder="Ej: 24"
+                      />
+                      <button id="btnAgregarCantidad" class="dark-button" type="button">
+                        <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                          <circle cx="9" cy="7" r="4" />
+                          <path d="M19 8v6M22 11h-6" />
+                        </svg>
+                        Agregar cantidad
+                      </button>
+                    </div>
+                  </div>
+
+                  <p id="resumenNoCompraron" class="batch-summary">Ninguna persona agregada en $0.</p>
+                </section>
+
+                <div id="calcPreviewBar" class="calc-preview-bar">
+                  <span id="calcPreviewText">Agrega al menos un gasto para calcular</span>
+                  <span id="calcStaleBadge" class="calc-stale-badge" hidden>Cambios pendientes · Recalcular</span>
+                </div>
+
+                <button id="btnCalcular" class="primary-button calculate-button" type="button">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <rect x="4" y="2" width="16" height="20" rx="2" />
+                    <path d="M8 6h8M8 10h2M14 10h2M8 14h2M14 14h2M8 18h8" />
+                  </svg>
+                  <span id="btnCalcularTexto">Calcular la vaca</span>
+                </button>
+              </div>
+            </div>
+
+            <section id="resultados" class="card results" hidden>
+              <div class="section-row results-top-row">
+                <div>
+                  <h3>Liquidación simplificada</h3>
+                  <p>Balances y transferencias mínimas sugeridas.</p>
+                </div>
+                <div class="results-actions">
+                  <span id="cantidadPagos" class="badge">0 pagos</span>
+                  <button id="btnLimpiarCuotas" class="clear-results-btn" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                      <path d="M3 3v5h5" />
+                    </svg>
+                    Limpiar cuotas
+                  </button>
+                </div>
+              </div>
+
+              <div class="metrics">
+                <div><span>Total</span><strong id="totalGastado">$ 0,00</strong></div>
+                <div><span>Integrantes</span><strong id="cantidadPersonas">0</strong></div>
+                <div><span>Cuota</span><strong id="cuotaJusta">$ 0,00</strong></div>
+              </div>
+
+              <section id="balances">
+                <h4>Balances</h4>
+                <p id="balancesHint" class="balances-hint" hidden></p>
+                <div id="balancesList" class="scroll-list results-list"></div>
+              </section>
+
+              <section id="liquidacion">
+                <div class="section-row transfers-header">
+                  <h4>Transferencias</h4>
+                  <span id="transfersProgress" class="transfers-progress" hidden></span>
+                </div>
+                <div id="transfersList" class="scroll-list results-list"></div>
+              </section>
+
+              <p id="checkFinal" class="success-message"></p>
+              <div class="results-footer-actions">
+                <button id="btnWhatsapp" class="whatsapp-button" type="button">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <circle cx="18" cy="5" r="3" />
+                    <circle cx="6" cy="12" r="3" />
+                    <circle cx="18" cy="19" r="3" />
+                    <path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4" />
+                  </svg>
+                  Compartir por WhatsApp
+                </button>
+                <button id="btnReiniciar" class="text-button danger" type="button">
+                  Borrar gastos del evento actual
+                </button>
+              </div>
+            </section>
+          </section>
+
+          <!-- VISTA: ACTIVIDAD -->
+          <section id="viewActividad" class="view-section" data-view-panel="actividad" hidden>
+            <div class="workspace-header">
+              <div>
+                <h2 class="page-title">Actividad</h2>
+                <p class="view-subtitle">Historial completo de movimientos en todas tus vacas.</p>
+              </div>
+              <span id="activityCount" class="badge">0 movimientos</span>
+            </div>
+            <div class="activity-search-bar">
+              <label class="sr-only" for="inputBuscarActividad">Buscar movimientos</label>
+              <input
+                id="inputBuscarActividad"
+                type="search"
+                autocomplete="off"
+                placeholder="Buscar por persona, descripción, categoría o vaca..."
+              />
+            </div>
+            <div id="activityFullList" class="card activity-card"></div>
+          </section>
+
+          <!-- VISTA: ESTADÍSTICAS Y PERFIL -->
+          <section id="viewEstadisticas" class="view-section" data-view-panel="estadisticas" hidden>
+            <div class="workspace-header">
+              <div>
+                <h2 class="page-title">Estadísticas y perfil</h2>
+                <p class="view-subtitle">Desglose de gastos, personalización y respaldos.</p>
+              </div>
+            </div>
+
+            <div id="statsScopeBar" class="vaca-switcher-bar" role="group" aria-label="Filtrar estadísticas por vaca"></div>
+
+            <div id="statsKpiStrip" class="stats-kpi-strip"></div>
+
+            <div class="stats-grid">
+              <section class="card stats-card">
+                <div>
+                  <h3 class="section-heading">Gastos por categoría</h3>
+                  <p id="statsCategorySubtitle" class="section-subtitle">Toca una categoría para ver su detalle.</p>
+                </div>
+                <div id="statsCategoryBar" class="stacked-bar" aria-hidden="true" hidden></div>
+                <div id="statsCategoryList" class="stats-list"></div>
+                <div id="statsCategoryDetail" class="category-detail-panel" hidden></div>
+              </section>
+
+              <section class="card stats-card">
+                <div>
+                  <h3 class="section-heading">Tu perfil y respaldo</h3>
+                  <p class="section-subtitle">Personaliza el saludo o guarda una copia en JSON.</p>
+                </div>
+                <div id="profilePreview" class="profile-preview">
+                  <span id="profileAvatar" class="avatar profile-avatar" aria-hidden="true">👋</span>
+                  <div class="profile-preview-copy">
+                    <strong id="profilePreviewText">¡Hola! 👋</strong>
+                    <span>Vista previa del saludo</span>
+                  </div>
+                </div>
+                <form id="profileForm" class="profile-form">
+                  <label>
+                    Tu nombre
+                    <input
+                      id="inputUserName"
+                      type="text"
+                      maxlength="40"
+                      autocomplete="given-name"
+                      placeholder="Ej: Juan"
+                    />
+                  </label>
+                  <button class="primary-button" type="submit">Guardar nombre</button>
+                </form>
+                <div class="stats-backup-actions">
+                  <button id="btnStatsExportar" class="secondary-button compact" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" />
+                    </svg>
+                    Exportar JSON
+                  </button>
+                  <button id="btnStatsImportar" class="secondary-button compact" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" />
+                    </svg>
+                    Importar JSON
+                  </button>
+                  <button id="btnCopyStatsSummary" class="secondary-button compact stats-full-btn" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <rect x="9" y="9" width="13" height="13" rx="2" />
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                    </svg>
+                    Copiar resumen
+                  </button>
+                  <button id="btnStatsGuia" class="soft-brand-button compact-btn stats-full-btn" type="button">
+                    Ver guía rápida
+                  </button>
+                </div>
+              </section>
+
+              <section class="card stats-card stats-payers-card">
+                <div>
+                  <h3 class="section-heading">Quién ha pagado más</h3>
+                  <p class="section-subtitle">Toca a una persona para filtrar sus movimientos en Actividad.</p>
+                </div>
+                <div id="statsTopPayersList" class="stats-list"></div>
+              </section>
+
+              <section class="stats-vacas-full">
+                <div class="stats-vacas-header">
+                  <h3 class="section-heading">Resumen por vaca</h3>
+                  <div id="statsVacasSort" class="sort-pills-row" role="group" aria-label="Ordenar vacas">
+                    <button class="sort-pill active" data-sort="default" type="button" aria-pressed="true">Recientes</button>
+                    <button class="sort-pill" data-sort="amount" type="button" aria-pressed="false">Mayor gasto</button>
+                    <button class="sort-pill" data-sort="people" type="button" aria-pressed="false">Más personas</button>
+                    <button id="btnStatsNuevaVaca" class="sort-pill is-new" type="button">+ Nueva vaca</button>
+                  </div>
+                </div>
+                <div id="statsVacasList" class="vacas-grid"></div>
+              </section>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <!-- Barra inferior móvil -->
+    <nav class="mobile-bottom-nav" aria-label="Navegación principal">
+      <button class="navtab active" data-view="inicio" type="button" aria-current="page">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M3 10.5 12 3l9 7.5" />
+          <path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5" />
+          <path d="M9.5 21v-6h5v6" />
+        </svg>
+        Inicio
+      </button>
+      <button class="navtab" data-view="vacas" type="button">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M4 4h16v16H4z" />
+          <path d="M9.5 9.5h5v5h-5z" />
+        </svg>
+        Mis vacas
+      </button>
+      <button class="navtab" data-view="actividad" type="button">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z" />
+          <path d="M12 6v6l4 2" />
+        </svg>
+        Actividad
+      </button>
+      <button class="navtab" data-view="estadisticas" type="button">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z" />
+          <path d="M8 14s1.5 2 4 2 4-2 4-2" />
+          <path d="M9 9h.01M15 9h.01" />
+        </svg>
+        Perfil
+      </button>
+    </nav>
+
+    <!-- Diálogo de eventos -->
+    <dialog id="eventDialog" class="event-dialog" aria-labelledby="eventDialogTitle">
+      <form id="eventDialogForm" method="dialog" class="dialog-panel">
+        <header class="dialog-header">
+          <div class="section-title">
+            <span class="event-icon" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z" />
+              </svg>
+            </span>
+            <div>
+              <h2 id="eventDialogTitle">Seleccionar o crear vaca</h2>
+              <p>Las vacas se guardan solamente en este dispositivo.</p>
+            </div>
+          </div>
+          <button id="btnCerrarEventos" class="icon-button" type="button" aria-label="Cerrar modal">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </header>
+
+        <div class="dialog-body">
+          <section>
+            <div class="list-header">
+              <span>Vacas guardadas</span>
+              <span id="cantidadEventos">0 eventos</span>
+            </div>
+            <div id="eventosList" class="event-list"></div>
+            <div class="dialog-backup-actions">
+              <button id="btnExportarEventos" class="secondary-button compact" type="button">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" />
+                </svg>
+                Exportar JSON
+              </button>
+              <button id="btnImportarEventos" class="secondary-button compact" type="button">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" />
+                </svg>
+                Importar JSON
+              </button>
+              <input id="inputImportarEventos" type="file" accept="application/json,.json" hidden />
+            </div>
+          </section>
+
+          <div class="separator"><span>o crea una nueva</span></div>
+
+          <section class="new-event">
+            <h3>
+              <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <circle cx="12" cy="12" r="10" />
+                <path d="M12 8v8M8 12h8" />
+              </svg>
+              Nueva vaca
+            </h3>
+            <label>
+              Nombre
+              <input id="eventName" type="text" placeholder="Ej: Asado fin de año" />
+            </label>
+            <fieldset>
+              <legend>Tipo</legend>
+              <div id="eventTypePills" class="pills">
+                <button class="event-type active" data-type="Asado" type="button" aria-pressed="true">🔥 Asado</button>
+                <button class="event-type" data-type="Fiesta" type="button" aria-pressed="false">🎉 Fiesta</button>
+                <button class="event-type" data-type="Viaje" type="button" aria-pressed="false">✈️ Viaje</button>
+                <button class="event-type" data-type="Juntada" type="button" aria-pressed="false">👥 Juntada</button>
+              </div>
+            </fieldset>
+            <label>
+              Personas estimadas
+              <input id="eventPeople" type="number" min="2" max="500" value="10" />
+            </label>
+          </section>
+        </div>
+
+        <footer class="dialog-footer">
+          <button id="btnConfirmarEvento" class="primary-button" type="submit">
+            Confirmar / abrir vaca
+          </button>
+          <button id="btnCancelarEventos" class="text-button" type="button">Cancelar</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <!-- Diálogo de guía rápida -->
+    <dialog id="guideDialog" class="event-dialog guide-dialog" aria-labelledby="guideDialogTitle">
+      <div class="dialog-panel">
+        <header class="dialog-header">
+          <div class="section-title">
+            <span class="kpi-icon tone-brand" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24" focusable="false">
+                <path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z" />
+                <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+                <path d="M12 17h.01" />
+              </svg>
+            </span>
+            <div>
+              <h2 id="guideDialogTitle">Guía rápida de InDivizia</h2>
+              <p>Organiza cualquier vaca en 4 pasos sencillos.</p>
+            </div>
+          </div>
+          <button id="btnCerrarGuia" class="icon-button" type="button" aria-label="Cerrar guía">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </header>
+        <div class="dialog-body">
+          <ol class="guide-steps">
+            <li>
+              <strong>1. Crea o elige una vaca</strong>
+              <p>Usa <em>Modo simple</em> para gastos cotidianos o <em>Vaca masiva</em> cuando muchos consumen y pocos pagan.</p>
+            </li>
+            <li>
+              <strong>2. Registra gastos y participantes</strong>
+              <p>Agrega quién pagó y cuánto, y luego pega los nombres o suma la cantidad de quienes solo consumen.</p>
+            </li>
+            <li>
+              <strong>3. Calcula la liquidación mínima</strong>
+              <p>El servidor distribuye centavos exactos y minimiza el número de transferencias.</p>
+            </li>
+            <li>
+              <strong>4. Comparte y respalda</strong>
+              <p>Agrega las llaves o cuentas, envía el resumen por WhatsApp o exporta tus vacas en JSON.</p>
+            </li>
+          </ol>
+        </div>
+        <footer class="dialog-footer">
+          <button id="btnOkGuia" class="primary-button" type="button">Entendido</button>
+        </footer>
+      </div>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite">
+      <span id="toastText"></span>
+      <button id="toastAction" class="toast-action-btn" type="button" hidden>Deshacer</button>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

@@ -1,0 +1,72 @@
+@InDivizia.Api_HostAddress = http://localhost:5059
+@EventId = 00000000-0000-0000-0000-000000000000
+@EditToken = REPLACE_WITH_EDIT_TOKEN
+
+### Verificar estado de la API
+GET {{InDivizia.Api_HostAddress}}/health
+Accept: application/json
+
+### Crear evento (/api/v1/events)
+POST {{InDivizia.Api_HostAddress}}/api/v1/events
+Content-Type: application/json
+
+{
+  "name": "Asado del sábado",
+  "type": "Asado",
+  "estimatedPeople": 6
+}
+
+### Obtener evento
+GET {{InDivizia.Api_HostAddress}}/api/v1/events/{{EventId}}
+X-Event-Token: {{EditToken}}
+
+### Agregar gasto al evento
+POST {{InDivizia.Api_HostAddress}}/api/v1/events/{{EventId}}/expenses
+Content-Type: application/json
+X-Event-Token: {{EditToken}}
+
+{
+  "paidBy": "Ana",
+  "description": "Carne",
+  "category": "Insumos",
+  "amount": 120
+}
+
+### Agregar participantes en lote / por cantidad
+POST {{InDivizia.Api_HostAddress}}/api/v1/events/{{EventId}}/expenses/batch
+Content-Type: application/json
+X-Event-Token: {{EditToken}}
+
+{
+  "names": ["Beto", "Carla"],
+  "count": 2
+}
+
+### Calcular liquidación del evento
+GET {{InDivizia.Api_HostAddress}}/api/v1/events/{{EventId}}/settlement
+X-Event-Token: {{EditToken}}
+
+### Compatibilidad stateless (/api/split)
+POST {{InDivizia.Api_HostAddress}}/api/split
+Content-Type: application/json
+
+[
+  {
+    "paidBy": "Ana",
+    "description": "Asado",
+    "category": "Insumos",
+    "amount": 100
+  },
+  {
+    "paidBy": "Beto",
+    "description": "Bebidas",
+    "category": "Insumos",
+    "amount": 50
+  },
+  {
+    "paidBy": "Carla",
+    "description": "No compró",
+    "category": "Otros",
+    "amount": 0
+  }
+]
