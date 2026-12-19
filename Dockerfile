@@ -28,9 +28,11 @@ RUN dotnet publish "InDivizia.Api.csproj" -c Release -o /app/publish /p:UseAppHo
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 EXPOSE 8080
+ENV ConnectionStrings__Default="Data Source=/data/indivizia.db"
+VOLUME ["/data"]
 
 COPY --from=build --chown=$APP_UID:$APP_UID /app/publish .
-RUN chown $APP_UID:$APP_UID /app
+RUN mkdir -p /data && chown $APP_UID:$APP_UID /app /data
 USER $APP_UID
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
