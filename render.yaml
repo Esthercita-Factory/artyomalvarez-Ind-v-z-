@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: indivizanrm
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: Database__Provider
+        value: Postgres
+      - key: Database__AutoMigrate
+        value: "true"
+      - key: ConnectionStrings__Default
+        sync: false
+      - key: Supabase__Url
+        value: https://rdktnkofdzcbcntticim.supabase.co
+      - key: Hosting__ServeStaticWeb
+        value: "true"
+      - key: Swagger__Enabled
+        value: "false"
+      - key: Security__EnableHttpsRedirection
+        value: "false"

@@ -28,11 +28,14 @@ RUN dotnet publish "InDivizia.Api.csproj" -c Release -o /app/publish /p:UseAppHo
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 EXPOSE 8080
+ENV ConnectionStrings__Default="Data Source=/data/indivizia.db"
+VOLUME ["/data"]
 
 COPY --from=build --chown=$APP_UID:$APP_UID /app/publish .
+RUN mkdir -p /data && chown $APP_UID:$APP_UID /app /data
 USER $APP_UID
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD ["/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q '200'"]
+  CMD ["/bin/bash", "-c", "PORT_VAL=${PORT:-8080}; exec 3<>/dev/tcp/127.0.0.1/$PORT_VAL && printf 'GET /health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q '200'"]
 
-ENTRYPOINT ["dotnet", "InDivizia.Api.dll"]
+ENTRYPOINT ["/bin/sh", "-c", "export ASPNETCORE_URLS=\"http://+:${PORT:-8080}\"; exec dotnet InDivizia.Api.dll"]
