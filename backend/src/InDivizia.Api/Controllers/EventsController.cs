@@ -1,5 +1,9 @@
+using System.Security.Claims;
 using InDivizia.Api.Contracts;
-using InDivizia.Application.Services;
+using InDivizia.Application.Common;
+using InDivizia.Application.Interfaces;
+using InDivizia.Application.Models;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 
@@ -7,140 +11,267 @@ namespace InDivizia.Api.Controllers;
 
 [ApiController]
 [Route("api/v1/events")]
+[Produces("application/json")]
 public class EventsController : ControllerBase
 {
-    private const string TokenHeader = "X-Event-Token";
-    private readonly EventService _eventService;
+    private readonly IEventService _events;
 
-    public EventsController(EventService eventService)
+    public EventsController(IEventService events)
     {
-        _eventService = eventService;
+        _events = events;
+    }
+
+    [HttpGet]
+    [Authorize]
+    [ProducesResponseType(typeof(IReadOnlyList<EventSummaryResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<IReadOnlyList<EventSummaryResponse>>> ListMine(
+        [FromQuery] int limit = ValidationRules.DefaultListLimit,
+        CancellationToken ct = default)
+    {
+        var userId = GetAuthenticatedUserId();
+        if (string.IsNullOrEmpty(userId))
+        {
+            throw new AppException(
+                ErrorCodes.UnauthorizedUser,
+                "Se requiere iniciar sesión para listar tus vacas.",
+                StatusCodes.Status401Unauthorized);
+        }
+
+        var items = await _events.ListOwnedAsync(userId, limit, ct);
+        return Ok(items.Select(e => e.ToSummaryResponse()).ToList());
     }
 
     [HttpPost]
     [EnableRateLimiting("write")]
+    [ProducesResponseType(typeof(CreateEventResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<CreateEventResponse>> Create(
-        [FromBody] CreateEventRequest request,
+        [FromBody] CreateEventRequest? request,
         CancellationToken ct)
     {
-        var evt = await _eventService.CreateAsync(request.Name, request.Type, request.EstimatedPeople, ct);
-        return CreatedAtAction(nameof(Get), new { id = evt.Id }, evt.ToCreateResponse());
+        if (request is null)
+            throw new AppException(ErrorCodes.EventNameRequired, "El cuerpo de la solicitud es obligatorio.");
+
+        var evt = await _events.CreateAsync(
+            new CreateEventCommand(
+                request.Name,
+                request.Type,
+                request.EstimatedPeople,
+                request.Mode,
+                OwnerUserId: GetAuthenticatedUserId()),
+            ct);
+
+        return CreatedAtAction(
+            nameof(GetById),
+            new { id = evt.Id },
+            evt.ToCreateResponse());
     }
 
     [HttpGet("{id:guid}")]
-    public async Task<ActionResult<EventResponse>> Get(
+    [ProducesResponseType(typeof(EventResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<EventResponse>> GetById(
         Guid id,
-        [FromHeader(Name = TokenHeader)] string? token,
+        [FromHeader(Name = "X-Event-Token")] string? token,
         CancellationToken ct)
     {
-        var evt = await _eventService.GetAsync(id, token, requireEdit: false, ct);
-        bool isEdit = EventService.IsEditToken(evt, token);
-        return Ok(evt.ToEventResponse(includeEditToken: isEdit));
+        var access = await _events.GetAsync(
+            id,
+            token,
+            userId: GetAuthenticatedUserId(),
+            requireEdit: false,
+            ct);
+
+        return Ok(access.Event.ToResponse(includeEditToken: access.CanEdit));
     }
 
     [HttpPatch("{id:guid}")]
     [EnableRateLimiting("write")]
+    [ProducesResponseType(typeof(EventResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<EventResponse>> Update(
         Guid id,
-        [FromHeader(Name = TokenHeader)] string? token,
-        [FromBody] UpdateEventRequest request,
+        [FromHeader(Name = "X-Event-Token")] string? token,
+        [FromBody] UpdateEventRequest? request,
         CancellationToken ct)
     {
-        var aliases = request.Aliases?.Select(a => a.ToApplication()).ToList();
-        var evt = await _eventService.UpdateAsync(
+        if (request is null)
+            throw new AppException(ErrorCodes.SplitValidationError, "El cuerpo de la solicitud es obligatorio.");
+
+        var aliases = request.Aliases?
+            .Select(a => new PersonAliasInput(a.PersonKey, a.Alias))
+            .ToList();
+
+        var evt = await _events.UpdateAsync(
             id,
             token,
-            request.Name,
-            request.Type,
-            request.EstimatedPeople,
-            aliases,
+            GetAuthenticatedUserId(),
+            new UpdateEventCommand(
+                request.Name,
+                request.Type,
+                request.EstimatedPeople,
+                request.Mode,
+                aliases),
             ct);
-        return Ok(evt.ToEventResponse(includeEditToken: true));
+
+        return Ok(evt.ToResponse(includeEditToken: true));
     }
 
     [HttpDelete("{id:guid}")]
     [EnableRateLimiting("write")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> Delete(
         Guid id,
-        [FromHeader(Name = TokenHeader)] string? token,
+        [FromHeader(Name = "X-Event-Token")] string? token,
         CancellationToken ct)
     {
-        await _eventService.DeleteAsync(id, token, ct);
+        await _events.DeleteAsync(id, token, GetAuthenticatedUserId(), ct);
         return NoContent();
     }
 
-    [HttpPost("{id:guid}/expenses")]
+    [HttpPost("{eventId:guid}/expenses")]
     [EnableRateLimiting("write")]
+    [ProducesResponseType(typeof(ExpenseResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ExpenseResponse>> AddExpense(
-        Guid id,
-        [FromHeader(Name = TokenHeader)] string? token,
-        [FromBody] ExpenseRequest request,
+        Guid eventId,
+        [FromHeader(Name = "X-Event-Token")] string? token,
+        [FromBody] ExpenseRequest? request,
         CancellationToken ct)
     {
-        var expense = await _eventService.AddExpenseAsync(
-            id,
+        if (request is null)
+            throw new AppException(ErrorCodes.ExpensePaidByRequired, "El cuerpo del gasto es obligatorio.");
+
+        var expense = await _events.AddExpenseAsync(
+            eventId,
             token,
-            request.PaidBy,
-            request.Description,
-            request.Category,
-            request.Amount,
+            GetAuthenticatedUserId(),
+            new UpsertExpenseCommand(
+                request.PaidBy,
+                request.Description,
+                request.Category,
+                request.Amount,
+                request.ReceiptPath),
             ct);
-        return Created($"/api/v1/events/{id}/expenses/{expense.Id}", expense.ToResponse());
+
+        return StatusCode(StatusCodes.Status201Created, expense.ToResponse());
     }
 
-    [HttpPut("{id:guid}/expenses/{expenseId:guid}")]
+    [HttpPut("{eventId:guid}/expenses/{expenseId:guid}")]
     [EnableRateLimiting("write")]
+    [ProducesResponseType(typeof(ExpenseResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ExpenseResponse>> UpdateExpense(
-        Guid id,
+        Guid eventId,
         Guid expenseId,
-        [FromHeader(Name = TokenHeader)] string? token,
-        [FromBody] ExpenseRequest request,
+        [FromHeader(Name = "X-Event-Token")] string? token,
+        [FromBody] ExpenseRequest? request,
         CancellationToken ct)
     {
-        var expense = await _eventService.UpdateExpenseAsync(
-            id,
+        if (request is null)
+            throw new AppException(ErrorCodes.ExpensePaidByRequired, "El cuerpo del gasto es obligatorio.");
+
+        var expense = await _events.UpdateExpenseAsync(
+            eventId,
             expenseId,
             token,
-            request.PaidBy,
-            request.Description,
-            request.Category,
-            request.Amount,
+            GetAuthenticatedUserId(),
+            new UpsertExpenseCommand(
+                request.PaidBy,
+                request.Description,
+                request.Category,
+                request.Amount,
+                request.ReceiptPath),
             ct);
+
         return Ok(expense.ToResponse());
     }
 
-    [HttpDelete("{id:guid}/expenses/{expenseId:guid}")]
+    [HttpDelete("{eventId:guid}/expenses/{expenseId:guid}")]
     [EnableRateLimiting("write")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> DeleteExpense(
-        Guid id,
+        Guid eventId,
         Guid expenseId,
-        [FromHeader(Name = TokenHeader)] string? token,
+        [FromHeader(Name = "X-Event-Token")] string? token,
         CancellationToken ct)
     {
-        await _eventService.DeleteExpenseAsync(id, expenseId, token, ct);
+        await _events.DeleteExpenseAsync(eventId, expenseId, token, GetAuthenticatedUserId(), ct);
         return NoContent();
     }
 
-    [HttpPost("{id:guid}/expenses/batch")]
+    [HttpPost("{eventId:guid}/expenses/batch")]
     [EnableRateLimiting("write")]
+    [ProducesResponseType(typeof(BatchResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<BatchResponse>> AddBatch(
-        Guid id,
-        [FromHeader(Name = TokenHeader)] string? token,
-        [FromBody] BatchRequest request,
+        Guid eventId,
+        [FromHeader(Name = "X-Event-Token")] string? token,
+        [FromBody] BatchRequest? request,
         CancellationToken ct)
     {
-        var result = await _eventService.AddBatchAsync(id, token, request.Names, request.Count, ct);
-        return Ok(new BatchResponse(result.Added, result.GuestCounter));
+        if (request is null)
+            throw new AppException(ErrorCodes.BatchEmpty, "El cuerpo del lote es obligatorio.");
+
+        var result = await _events.AddBatchAsync(
+            eventId,
+            token,
+            GetAuthenticatedUserId(),
+            new BatchAddCommand(request.Names, request.Count),
+            ct);
+
+        return Ok(result.ToResponse());
     }
 
-    [HttpGet("{id:guid}/settlement")]
+    [HttpGet("{eventId:guid}/settlement")]
+    [ProducesResponseType(typeof(SplitResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<SplitResponse>> Settlement(
-        Guid id,
-        [FromHeader(Name = TokenHeader)] string? token,
+        Guid eventId,
+        [FromHeader(Name = "X-Event-Token")] string? token,
         CancellationToken ct)
     {
-        var evt = await _eventService.GetAsync(id, token, requireEdit: false, ct);
-        var result = _eventService.CalculateSettlement(evt);
-        return Ok(result.ToResponse());
+        var access = await _events.GetAsync(
+            eventId,
+            token,
+            userId: GetAuthenticatedUserId(),
+            requireEdit: false,
+            ct);
+
+        var split = _events.CalculateSettlement(access.Event);
+        return Ok(split.ToResponse());
+    }
+
+    private string? GetAuthenticatedUserId()
+    {
+        if (User.Identity?.IsAuthenticated != true)
+            return null;
+
+        return User.FindFirstValue("sub")
+               ?? User.FindFirstValue(ClaimTypes.NameIdentifier);
     }
 }

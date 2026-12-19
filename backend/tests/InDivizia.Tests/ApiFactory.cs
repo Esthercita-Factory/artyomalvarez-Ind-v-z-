@@ -18,6 +18,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             {
                 ["Database:Provider"] = "Sqlite",
                 ["ConnectionStrings:Default"] = $"Data Source={_dbPath}",
+                ["Supabase:Url"] = "",
+                ["Swagger:Enabled"] = "true",
                 ["RateLimiting:WritePermitLimit"] = "1000",
                 ["RateLimiting:WriteWindowMinutes"] = "1",
             });

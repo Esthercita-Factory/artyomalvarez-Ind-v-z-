@@ -12,9 +12,25 @@ public class EventRepository : IEventRepository
 
     public Task<Event?> GetByIdAsync(Guid id, CancellationToken ct = default) =>
         _db.Events
-            .Include(e => e.Expenses)
-            .Include(e => e.Aliases)
+            .Include(e => e.Expenses.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id))
+            .Include(e => e.Aliases.OrderBy(x => x.PersonKey))
             .FirstOrDefaultAsync(e => e.Id == id, ct);
+
+    public async Task<IReadOnlyList<Event>> ListByOwnerAsync(
+        string ownerUserId,
+        int limit,
+        CancellationToken ct = default)
+    {
+        return await _db.Events
+            .AsNoTracking()
+            .Where(e => e.OwnerUserId == ownerUserId)
+            .OrderByDescending(e => e.UpdatedAt)
+            .ThenByDescending(e => e.CreatedAt)
+            .Take(limit)
+            .Include(e => e.Expenses.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id))
+            .Include(e => e.Aliases.OrderBy(x => x.PersonKey))
+            .ToListAsync(ct);
+    }
 
     public async Task AddAsync(Event evt, CancellationToken ct = default) =>
         await _db.Events.AddAsync(evt, ct);

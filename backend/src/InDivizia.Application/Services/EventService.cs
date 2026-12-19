@@ -2,11 +2,12 @@ using System.Security.Cryptography;
 using System.Text;
 using InDivizia.Application.Common;
 using InDivizia.Application.Interfaces;
+using InDivizia.Application.Models;
 using InDivizia.Domain.Entities;
 
 namespace InDivizia.Application.Services;
 
-public class EventService
+public class EventService : IEventService
 {
     private readonly IEventRepository _repo;
     private readonly ISplitService _split;
@@ -19,202 +20,274 @@ public class EventService
 
     // ---------- Events ----------
 
-    public async Task<Event> CreateAsync(string? name, string? type, int? estimatedPeople, CancellationToken ct)
+    public async Task<Event> CreateAsync(CreateEventCommand command, CancellationToken ct = default)
     {
-        var trimmedName = (name ?? string.Empty).Trim();
+        ArgumentNullException.ThrowIfNull(command);
+
+        var trimmedName = (command.Name ?? string.Empty).Trim();
         if (trimmedName.Length == 0)
             throw new AppException(ErrorCodes.EventNameRequired, "El nombre del evento es obligatorio.");
         if (trimmedName.Length > ValidationRules.MaxNameLength)
-            throw new AppException(ErrorCodes.NameTooLong,
+            throw new AppException(
+                ErrorCodes.NameTooLong,
                 $"El nombre no puede superar {ValidationRules.MaxNameLength} caracteres.");
 
-        var rawType = (type ?? "Juntada").Trim();
-        var canonicalType = ValidationRules.AllowedEventTypes
-            .FirstOrDefault(t => t.Equals(rawType, StringComparison.OrdinalIgnoreCase))
-            ?? throw new AppException(ErrorCodes.EventTypeInvalid,
-                $"Tipo inválido. Permitidos: {string.Join(", ", ValidationRules.AllowedEventTypes)}.");
+        var tipo = NormalizeEventType(command.Type ?? "Juntada");
+        var mode = NormalizeEventMode(command.Mode ?? "massive");
 
-        int estimadas = estimatedPeople ?? 10;
+        int estimadas = command.EstimatedPeople ?? 10;
         if (estimadas < ValidationRules.MinEstimatedPeople || estimadas > ValidationRules.MaxEstimatedPeople)
-            throw new AppException(ErrorCodes.EstimatedPeopleInvalid,
+            throw new AppException(
+                ErrorCodes.EstimatedPeopleInvalid,
                 $"Las personas estimadas deben estar entre {ValidationRules.MinEstimatedPeople} y {ValidationRules.MaxEstimatedPeople}.");
+
+        string? ownerUserId = NormalizeOwnerUserId(command.OwnerUserId);
+        var now = DateTime.UtcNow;
 
         var evt = new Event
         {
             Id = Guid.NewGuid(),
+            OwnerUserId = ownerUserId,
             Name = trimmedName,
-            Type = canonicalType,
+            Type = tipo,
+            Mode = mode,
             EstimatedPeople = estimadas,
-            CreatedAt = DateTime.UtcNow,
+            CreatedAt = now,
+            UpdatedAt = now,
             EditToken = TokenGenerator.Generate(),
             ReadToken = TokenGenerator.Generate(),
         };
+
         await _repo.AddAsync(evt, ct);
         await _repo.SaveChangesAsync(ct);
         return evt;
     }
 
-    public async Task<Event> GetAsync(Guid id, string? token, bool requireEdit, CancellationToken ct)
+    public async Task<IReadOnlyList<Event>> ListOwnedAsync(
+        string ownerUserId,
+        int limit = ValidationRules.DefaultListLimit,
+        CancellationToken ct = default)
     {
-        var evt = await _repo.GetByIdAsync(id, ct)
-                  ?? throw new AppException(ErrorCodes.EventNotFound, "Evento no encontrado.", 404);
-        EnsureToken(evt, token, requireEdit);
-        return evt;
+        var normalizedOwner = NormalizeOwnerUserId(ownerUserId);
+        if (string.IsNullOrEmpty(normalizedOwner))
+            throw new AppException(ErrorCodes.UnauthorizedUser, "Se requiere un usuario autenticado.", 401);
+
+        int boundedLimit = Math.Clamp(limit, 1, ValidationRules.MaxListLimit);
+        return await _repo.ListByOwnerAsync(normalizedOwner, boundedLimit, ct);
     }
 
-    public async Task<Event> UpdateAsync(Guid id, string? token,
-        string? name, string? type, int? estimatedPeople,
-        List<PersonAliasInput>? aliases, CancellationToken ct)
+    public async Task<EventAccessResult> GetAsync(
+        Guid id,
+        string? token,
+        string? userId = null,
+        bool requireEdit = false,
+        CancellationToken ct = default)
     {
-        var evt = await _repo.GetByIdAsync(id, ct)
-                  ?? throw new AppException(ErrorCodes.EventNotFound, "Evento no encontrado.", 404);
-        EnsureToken(evt, token, requireEdit: true);
+        var evt = await GetRequiredEventAsync(id, ct);
+        bool canEdit = EnsureAccess(evt, token, userId, requireEdit);
+        return new EventAccessResult(evt, canEdit);
+    }
 
-        if (name is not null)
+    public async Task<Event> UpdateAsync(
+        Guid id,
+        string? token,
+        string? userId,
+        UpdateEventCommand command,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        var evt = await GetRequiredEventAsync(id, ct);
+        EnsureAccess(evt, token, userId, requireEdit: true);
+
+        if (command.Name is not null)
         {
-            var trimmed = name.Trim();
+            var trimmed = command.Name.Trim();
             if (trimmed.Length == 0)
                 throw new AppException(ErrorCodes.EventNameRequired, "El nombre no puede quedar vacío.");
             if (trimmed.Length > ValidationRules.MaxNameLength)
-                throw new AppException(ErrorCodes.NameTooLong,
+                throw new AppException(
+                    ErrorCodes.NameTooLong,
                     $"El nombre no puede superar {ValidationRules.MaxNameLength} caracteres.");
             evt.Name = trimmed;
         }
 
-        if (type is not null)
+        if (command.Type is not null)
         {
-            var rawType = type.Trim();
-            var canonicalType = ValidationRules.AllowedEventTypes
-                .FirstOrDefault(t => t.Equals(rawType, StringComparison.OrdinalIgnoreCase))
-                ?? throw new AppException(ErrorCodes.EventTypeInvalid,
-                    $"Tipo inválido. Permitidos: {string.Join(", ", ValidationRules.AllowedEventTypes)}.");
-            evt.Type = canonicalType;
+            evt.Type = NormalizeEventType(command.Type);
         }
 
-        if (estimatedPeople is not null)
+        if (command.Mode is not null)
         {
-            var value = estimatedPeople.Value;
+            evt.Mode = NormalizeEventMode(command.Mode);
+        }
+
+        if (command.EstimatedPeople is not null)
+        {
+            var value = command.EstimatedPeople.Value;
             if (value < ValidationRules.MinEstimatedPeople || value > ValidationRules.MaxEstimatedPeople)
-                throw new AppException(ErrorCodes.EstimatedPeopleInvalid,
+                throw new AppException(
+                    ErrorCodes.EstimatedPeopleInvalid,
                     $"Las personas estimadas deben estar entre {ValidationRules.MinEstimatedPeople} y {ValidationRules.MaxEstimatedPeople}.");
             evt.EstimatedPeople = value;
         }
 
-        if (aliases is not null)
+        if (command.Aliases is not null)
         {
             evt.Aliases.Clear();
-            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var input in aliases)
+            foreach (var input in command.Aliases)
             {
                 var key = NameNormalizer.Normalize(input.PersonKey);
-                if (key.Length == 0 || !seenKeys.Add(key)) continue;
+                if (key.Length == 0) continue;
                 var alias = (input.Alias ?? string.Empty).Trim();
                 if (alias.Length == 0) continue;
                 if (alias.Length > ValidationRules.MaxDescriptionLength)
-                    throw new AppException(ErrorCodes.DescriptionTooLong,
+                    throw new AppException(
+                        ErrorCodes.DescriptionTooLong,
                         $"La llave/cuenta no puede superar {ValidationRules.MaxDescriptionLength} caracteres.");
                 evt.Aliases.Add(new PersonAlias { EventId = evt.Id, PersonKey = key, Alias = alias });
             }
         }
 
+        evt.UpdatedAt = DateTime.UtcNow;
         _repo.Update(evt);
         await _repo.SaveChangesAsync(ct);
         return evt;
     }
 
-    public async Task DeleteAsync(Guid id, string? token, CancellationToken ct)
+    public async Task DeleteAsync(
+        Guid id,
+        string? token,
+        string? userId = null,
+        CancellationToken ct = default)
     {
-        var evt = await _repo.GetByIdAsync(id, ct)
-                  ?? throw new AppException(ErrorCodes.EventNotFound, "Evento no encontrado.", 404);
-        EnsureToken(evt, token, requireEdit: true);
+        var evt = await GetRequiredEventAsync(id, ct);
+        EnsureAccess(evt, token, userId, requireEdit: true);
         _repo.Remove(evt);
         await _repo.SaveChangesAsync(ct);
     }
 
     // ---------- Expenses ----------
 
-    public async Task<Expense> AddExpenseAsync(Guid eventId, string? token,
-        string? paidBy, string? description, Category category, decimal amount, CancellationToken ct)
+    public async Task<Expense> AddExpenseAsync(
+        Guid eventId,
+        string? token,
+        string? userId,
+        UpsertExpenseCommand command,
+        CancellationToken ct = default)
     {
-        var evt = await _repo.GetByIdAsync(eventId, ct)
-                  ?? throw new AppException(ErrorCodes.EventNotFound, "Evento no encontrado.", 404);
-        EnsureToken(evt, token, requireEdit: true);
-        ValidateExpensePayload(paidBy, description, category, amount);
-        ValidatePeopleLimit(evt, paidBy!);
+        ArgumentNullException.ThrowIfNull(command);
+
+        var evt = await GetRequiredEventAsync(eventId, ct);
+        EnsureAccess(evt, token, userId, requireEdit: true);
+
+        ValidateExpensePayload(command);
+        ValidatePeopleLimit(evt, command.PaidBy!);
+
         if (evt.Expenses.Count >= ValidationRules.MaxExpensesPerEvent)
-            throw new AppException(ErrorCodes.TooManyExpenses,
+            throw new AppException(
+                ErrorCodes.TooManyExpenses,
                 $"Un evento no puede tener más de {ValidationRules.MaxExpensesPerEvent} gastos.");
 
+        var now = DateTime.UtcNow;
         var expense = new Expense
         {
             Id = Guid.NewGuid(),
             EventId = evt.Id,
-            PaidBy = paidBy!.Trim(),
-            Description = (description ?? string.Empty).Trim(),
-            Category = category,
-            Amount = decimal.Round(amount, ValidationRules.MaxAmountDecimals),
+            PaidBy = command.PaidBy!.Trim(),
+            Description = (command.Description ?? string.Empty).Trim(),
+            Category = command.Category,
+            Amount = decimal.Round(command.Amount, 2),
+            ReceiptPath = NormalizeReceiptPath(command.ReceiptPath),
+            CreatedAt = now,
         };
+
         evt.Expenses.Add(expense);
+        evt.UpdatedAt = now;
         _repo.Update(evt);
         await _repo.SaveChangesAsync(ct);
         return expense;
     }
 
-    public async Task<Expense> UpdateExpenseAsync(Guid eventId, Guid expenseId, string? token,
-        string? paidBy, string? description, Category category, decimal amount, CancellationToken ct)
+    public async Task<Expense> UpdateExpenseAsync(
+        Guid eventId,
+        Guid expenseId,
+        string? token,
+        string? userId,
+        UpsertExpenseCommand command,
+        CancellationToken ct = default)
     {
-        var evt = await _repo.GetByIdAsync(eventId, ct)
-                  ?? throw new AppException(ErrorCodes.EventNotFound, "Evento no encontrado.", 404);
-        EnsureToken(evt, token, requireEdit: true);
+        ArgumentNullException.ThrowIfNull(command);
+
+        var evt = await GetRequiredEventAsync(eventId, ct);
+        EnsureAccess(evt, token, userId, requireEdit: true);
 
         var expense = evt.Expenses.FirstOrDefault(e => e.Id == expenseId)
                       ?? throw new AppException(ErrorCodes.ExpenseNotFound, "Gasto no encontrado.", 404);
 
-        ValidateExpensePayload(paidBy, description, category, amount);
-        ValidatePeopleLimit(evt, paidBy!, currentExpenseId: expenseId);
+        ValidateExpensePayload(command);
+        ValidatePeopleLimit(evt, command.PaidBy!, currentExpenseId: expenseId);
 
-        expense.PaidBy = paidBy!.Trim();
-        expense.Description = (description ?? string.Empty).Trim();
-        expense.Category = category;
-        expense.Amount = decimal.Round(amount, ValidationRules.MaxAmountDecimals);
+        expense.PaidBy = command.PaidBy!.Trim();
+        expense.Description = (command.Description ?? string.Empty).Trim();
+        expense.Category = command.Category;
+        expense.Amount = decimal.Round(command.Amount, 2);
+        if (command.ReceiptPath is not null)
+        {
+            expense.ReceiptPath = NormalizeReceiptPath(command.ReceiptPath);
+        }
 
+        evt.UpdatedAt = DateTime.UtcNow;
         _repo.Update(evt);
         await _repo.SaveChangesAsync(ct);
         return expense;
     }
 
-    public async Task DeleteExpenseAsync(Guid eventId, Guid expenseId, string? token, CancellationToken ct)
+    public async Task DeleteExpenseAsync(
+        Guid eventId,
+        Guid expenseId,
+        string? token,
+        string? userId = null,
+        CancellationToken ct = default)
     {
-        var evt = await _repo.GetByIdAsync(eventId, ct)
-                  ?? throw new AppException(ErrorCodes.EventNotFound, "Evento no encontrado.", 404);
-        EnsureToken(evt, token, requireEdit: true);
+        var evt = await GetRequiredEventAsync(eventId, ct);
+        EnsureAccess(evt, token, userId, requireEdit: true);
 
         var expense = evt.Expenses.FirstOrDefault(e => e.Id == expenseId)
                       ?? throw new AppException(ErrorCodes.ExpenseNotFound, "Gasto no encontrado.", 404);
+
         evt.Expenses.Remove(expense);
+        evt.UpdatedAt = DateTime.UtcNow;
         _repo.Update(evt);
         await _repo.SaveChangesAsync(ct);
     }
 
-    public async Task<BatchResult> AddBatchAsync(Guid eventId, string? token,
-        List<string>? names, int? count, CancellationToken ct)
+    public async Task<BatchResult> AddBatchAsync(
+        Guid eventId,
+        string? token,
+        string? userId,
+        BatchAddCommand command,
+        CancellationToken ct = default)
     {
-        var evt = await _repo.GetByIdAsync(eventId, ct)
-                  ?? throw new AppException(ErrorCodes.EventNotFound, "Evento no encontrado.", 404);
-        EnsureToken(evt, token, requireEdit: true);
+        ArgumentNullException.ThrowIfNull(command);
+
+        var evt = await GetRequiredEventAsync(eventId, ct);
+        EnsureAccess(evt, token, userId, requireEdit: true);
 
         var incoming = new List<(string name, string key)>();
-        var existingKeys = evt.Expenses.Select(e => NameNormalizer.Normalize(e.PaidBy))
+        var existingKeys = evt.Expenses
+            .Select(e => NameNormalizer.Normalize(e.PaidBy))
             .ToHashSet(StringComparer.Ordinal);
 
-        if (names is not null)
+        if (command.Names is not null)
         {
-            foreach (var raw in names)
+            foreach (var raw in command.Names)
             {
                 var trimmed = (raw ?? string.Empty).Trim();
                 if (trimmed.Length == 0) continue;
                 if (trimmed.Length > ValidationRules.MaxNameLength)
-                    throw new AppException(ErrorCodes.NameTooLong,
+                    throw new AppException(
+                        ErrorCodes.NameTooLong,
                         $"“{trimmed}” supera {ValidationRules.MaxNameLength} caracteres.");
                 var key = NameNormalizer.Normalize(trimmed);
                 if (existingKeys.Add(key))
@@ -222,15 +295,16 @@ public class EventService
             }
         }
 
-        if (count is not null)
+        if (command.Count is not null)
         {
-            if (count.Value <= 0)
+            if (command.Count.Value <= 0)
                 throw new AppException(ErrorCodes.BatchInvalidCount, "La cantidad debe ser positiva.");
-            if (count.Value > ValidationRules.MaxPeoplePerEvent)
-                throw new AppException(ErrorCodes.BatchInvalidCount,
+            if (command.Count.Value > ValidationRules.MaxPeoplePerEvent)
+                throw new AppException(
+                    ErrorCodes.BatchInvalidCount,
                     $"La cantidad no puede superar {ValidationRules.MaxPeoplePerEvent}.");
 
-            for (int i = 0; i < count.Value; i++)
+            for (int i = 0; i < command.Count.Value; i++)
             {
                 string candidate;
                 string key;
@@ -240,95 +314,193 @@ public class EventService
                     candidate = $"Invitado {evt.GuestCounter}";
                     key = NameNormalizer.Normalize(candidate);
                 } while (!existingKeys.Add(key));
+
                 incoming.Add((candidate, key));
             }
         }
 
         if (incoming.Count == 0)
-            throw new AppException(ErrorCodes.BatchEmpty,
+            throw new AppException(
+                ErrorCodes.BatchEmpty,
                 "No hay nombres nuevos para agregar.");
 
-        foreach (var (name, _) in incoming)
+        var baseTimestamp = DateTime.UtcNow;
+        for (int i = 0; i < incoming.Count; i++)
         {
             if (evt.Expenses.Count >= ValidationRules.MaxExpensesPerEvent)
-                throw new AppException(ErrorCodes.TooManyExpenses,
+                throw new AppException(
+                    ErrorCodes.TooManyExpenses,
                     $"Un evento no puede tener más de {ValidationRules.MaxExpensesPerEvent} gastos.");
+
             evt.Expenses.Add(new Expense
             {
                 Id = Guid.NewGuid(),
                 EventId = evt.Id,
-                PaidBy = name,
+                PaidBy = incoming[i].name,
                 Description = "No compró",
                 Category = Category.Otros,
                 Amount = 0m,
+                CreatedAt = baseTimestamp.AddTicks(i),
             });
         }
 
-        var distinctPeople = evt.Expenses.Select(e => NameNormalizer.Normalize(e.PaidBy))
-            .Distinct().Count();
+        var distinctPeople = evt.Expenses
+            .Select(e => NameNormalizer.Normalize(e.PaidBy))
+            .Distinct()
+            .Count();
         if (distinctPeople > ValidationRules.MaxPeoplePerEvent)
-            throw new AppException(ErrorCodes.TooManyPeople,
+            throw new AppException(
+                ErrorCodes.TooManyPeople,
                 $"Un evento no puede tener más de {ValidationRules.MaxPeoplePerEvent} personas.");
 
+        evt.UpdatedAt = DateTime.UtcNow;
         _repo.Update(evt);
         await _repo.SaveChangesAsync(ct);
         return new BatchResult(incoming.Count, evt.GuestCounter);
     }
 
-    public SplitResult CalculateSettlement(Event evt) =>
-        _split.CalculateSplit(evt.Expenses.ToList());
+    public SplitResult CalculateSettlement(Event evt)
+    {
+        ArgumentNullException.ThrowIfNull(evt);
+        return _split.CalculateSplit(evt.Expenses.ToList());
+    }
 
     // ---------- Helpers ----------
 
-    public static bool IsEditToken(Event evt, string? token) =>
-        !string.IsNullOrWhiteSpace(token) && FixedTimeEquals(evt.EditToken, token);
+    public static bool EnsureAccess(Event evt, string? token, string? userId, bool requireEdit)
+    {
+        bool isOwner = !string.IsNullOrWhiteSpace(userId)
+                       && !string.IsNullOrWhiteSpace(evt.OwnerUserId)
+                       && string.Equals(evt.OwnerUserId, userId.Trim(), StringComparison.Ordinal);
+
+        if (isOwner)
+            return true;
+
+        EnsureToken(evt, token, requireEdit);
+        return FixedTimeEquals(evt.EditToken, token!);
+    }
 
     public static void EnsureToken(Event evt, string? token, bool requireEdit)
     {
         if (string.IsNullOrWhiteSpace(token))
-            throw new AppException(ErrorCodes.TokenMissing,
-                "Falta el header X-Event-Token.", 401);
+            throw new AppException(
+                ErrorCodes.TokenMissing,
+                "Falta el header X-Event-Token.",
+                401);
 
         var matchEdit = FixedTimeEquals(evt.EditToken, token);
         var matchRead = FixedTimeEquals(evt.ReadToken, token);
 
         if (requireEdit && !matchEdit)
-            throw new AppException(ErrorCodes.TokenInvalid,
-                "Se requiere el token de edición.", 403);
+            throw new AppException(
+                ErrorCodes.TokenInvalid,
+                "Se requiere el token de edición.",
+                403);
 
         if (!requireEdit && !matchEdit && !matchRead)
-            throw new AppException(ErrorCodes.TokenInvalid,
-                "Token inválido.", 403);
+            throw new AppException(
+                ErrorCodes.TokenInvalid,
+                "Token inválido.",
+                403);
     }
+
+    private async Task<Event> GetRequiredEventAsync(Guid id, CancellationToken ct) =>
+        await _repo.GetByIdAsync(id, ct)
+        ?? throw new AppException(ErrorCodes.EventNotFound, "Evento no encontrado.", 404);
 
     private static bool FixedTimeEquals(string a, string b)
     {
         if (a.Length != b.Length) return false;
         return CryptographicOperations.FixedTimeEquals(
-            Encoding.UTF8.GetBytes(a), Encoding.UTF8.GetBytes(b));
+            Encoding.UTF8.GetBytes(a),
+            Encoding.UTF8.GetBytes(b));
     }
 
-    private static void ValidateExpensePayload(string? paidBy, string? description, Category category, decimal amount)
+    private static string NormalizeEventType(string rawType)
     {
-        var trimmed = (paidBy ?? string.Empty).Trim();
-        if (trimmed.Length == 0)
+        var trimmed = rawType.Trim();
+        var match = ValidationRules.AllowedEventTypes.FirstOrDefault(
+            allowed => allowed.Equals(trimmed, StringComparison.OrdinalIgnoreCase));
+        if (match is null)
+            throw new AppException(
+                ErrorCodes.EventTypeInvalid,
+                $"Tipo inválido. Permitidos: {string.Join(", ", ValidationRules.AllowedEventTypes)}.");
+        return match;
+    }
+
+    private static string NormalizeEventMode(string rawMode)
+    {
+        var trimmed = rawMode.Trim();
+        var match = ValidationRules.AllowedEventModes.FirstOrDefault(
+            allowed => allowed.Equals(trimmed, StringComparison.OrdinalIgnoreCase));
+        if (match is null)
+            throw new AppException(
+                ErrorCodes.EventModeInvalid,
+                $"Modo inválido. Permitidos: {string.Join(", ", ValidationRules.AllowedEventModes)}.");
+        return match;
+    }
+
+    private static string? NormalizeOwnerUserId(string? ownerUserId)
+    {
+        if (string.IsNullOrWhiteSpace(ownerUserId))
+            return null;
+
+        var trimmed = ownerUserId.Trim();
+        if (trimmed.Length > ValidationRules.MaxOwnerUserIdLength)
+            throw new AppException(
+                ErrorCodes.UnauthorizedUser,
+                "El identificador de usuario supera la longitud permitida.",
+                400);
+
+        return trimmed;
+    }
+
+    private static string? NormalizeReceiptPath(string? receiptPath)
+    {
+        if (string.IsNullOrWhiteSpace(receiptPath))
+            return null;
+
+        var trimmed = receiptPath.Trim();
+        if (trimmed.Length > ValidationRules.MaxReceiptPathLength)
+            throw new AppException(
+                ErrorCodes.ReceiptPathTooLong,
+                $"La ruta del comprobante no puede superar {ValidationRules.MaxReceiptPathLength} caracteres.");
+
+        if (trimmed.Contains("..", StringComparison.Ordinal) ||
+            trimmed.Any(char.IsControl))
+            throw new AppException(
+                ErrorCodes.SplitValidationError,
+                "La ruta del comprobante contiene caracteres no permitidos.");
+
+        return trimmed;
+    }
+
+    private static void ValidateExpensePayload(UpsertExpenseCommand command)
+    {
+        if (string.IsNullOrWhiteSpace(command.PaidBy))
             throw new AppException(ErrorCodes.ExpensePaidByRequired, "El campo 'paidBy' es obligatorio.");
-        if (trimmed.Length > ValidationRules.MaxNameLength)
-            throw new AppException(ErrorCodes.NameTooLong,
+        if (command.PaidBy.Trim().Length > ValidationRules.MaxNameLength)
+            throw new AppException(
+                ErrorCodes.NameTooLong,
                 $"El nombre no puede superar {ValidationRules.MaxNameLength} caracteres.");
-        if ((description ?? string.Empty).Length > ValidationRules.MaxDescriptionLength)
-            throw new AppException(ErrorCodes.DescriptionTooLong,
+        if ((command.Description ?? string.Empty).Length > ValidationRules.MaxDescriptionLength)
+            throw new AppException(
+                ErrorCodes.DescriptionTooLong,
                 $"La descripción no puede superar {ValidationRules.MaxDescriptionLength} caracteres.");
-        if (!Enum.IsDefined(category))
+        if (!Enum.IsDefined(command.Category))
             throw new AppException(ErrorCodes.CategoryInvalid, "La categoría del gasto no es válida.");
-        if (amount < 0)
+        if (command.Amount < 0)
             throw new AppException(ErrorCodes.AmountNegative, "El monto no puede ser negativo.");
-        if (amount > ValidationRules.MaxAmount)
-            throw new AppException(ErrorCodes.AmountTooLarge,
+        if (command.Amount > ValidationRules.MaxAmount)
+            throw new AppException(
+                ErrorCodes.AmountTooLarge,
                 $"El monto no puede superar {ValidationRules.MaxAmount:N0}.");
-        if (decimal.Round(amount, ValidationRules.MaxAmountDecimals) != amount)
-            throw new AppException(ErrorCodes.AmountInvalidDecimals,
+        if (decimal.Round(command.Amount, ValidationRules.MaxAmountDecimals) != command.Amount)
+            throw new AppException(
+                ErrorCodes.AmountInvalidDecimals,
                 "El monto puede tener como máximo dos decimales.");
+
+        _ = NormalizeReceiptPath(command.ReceiptPath);
     }
 
     private static void ValidatePeopleLimit(Event evt, string paidBy, Guid? currentExpenseId = null)
@@ -339,10 +511,8 @@ public class EventService
             .Select(e => NameNormalizer.Normalize(e.PaidBy))
             .ToHashSet(StringComparer.Ordinal);
         if (!keys.Contains(key) && keys.Count >= ValidationRules.MaxPeoplePerEvent)
-            throw new AppException(ErrorCodes.TooManyPeople,
+            throw new AppException(
+                ErrorCodes.TooManyPeople,
                 $"Un evento no puede tener más de {ValidationRules.MaxPeoplePerEvent} personas.");
     }
 }
-
-public record PersonAliasInput(string PersonKey, string Alias);
-public record BatchResult(int Added, int GuestCounter);

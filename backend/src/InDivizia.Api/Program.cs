@@ -1,85 +1,161 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
+using InDivizia.Api.Health;
 using InDivizia.Api.Middleware;
 using InDivizia.Application.Common;
 using InDivizia.Application.Interfaces;
 using InDivizia.Application.Services;
 using InDivizia.Infrastructure;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.WebUtilities;
-using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+using Microsoft.OpenApi;
 
 var builder = WebApplication.CreateBuilder(args);
 
-const string corsPolicyName = "DefaultCors";
-const string writeRateLimitPolicy = "write";
-const long maxRequestBodyBytes = 1_000_000; // 1 MB
-
 builder.WebHost.ConfigureKestrel(options =>
 {
-    options.Limits.MaxRequestBodySize = maxRequestBodyBytes;
+    options.Limits.MaxRequestBodySize = 1_000_000;
 });
 
-var allowedOrigins = builder.Configuration.GetSection("Cors:Origins").Get<string[]>()
-    ?? builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
-    ?? [];
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
 
-var writePermitLimit = builder.Configuration.GetValue<int?>("RateLimiting:WritePermitLimit")
-    ?? builder.Configuration.GetValue("RateLimiting:PermitLimit", 100);
-var writeWindowMinutes = builder.Configuration.GetValue("RateLimiting:WriteWindowMinutes", 1);
-
-builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<ProblemDetailsExceptionHandler>();
+builder.Services.AddProblemDetails();
 
-builder.Services
-    .AddControllers()
+builder.Services.AddControllers()
     .AddJsonOptions(options =>
-        options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()))
+    {
+        options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
+    })
     .ConfigureApiBehaviorOptions(options =>
     {
         options.InvalidModelStateResponseFactory = context =>
         {
-            var errors = context.ModelState
-                .Where(entry => entry.Value?.Errors.Count > 0)
-                .ToDictionary(
-                    entry => entry.Key,
-                    entry => entry.Value!.Errors
-                        .Select(e => string.IsNullOrWhiteSpace(e.ErrorMessage) ? "Valor inválido." : e.ErrorMessage)
-                        .ToArray());
+            var detail = context.ModelState.Values
+                .SelectMany(v => v.Errors)
+                .Select(e => string.IsNullOrWhiteSpace(e.ErrorMessage) ? "Dato inválido." : e.ErrorMessage)
+                .FirstOrDefault() ?? "La solicitud contiene errores de validación.";
 
-            var firstError = errors.Values
-                .SelectMany(messages => messages)
-                .FirstOrDefault() ?? "La solicitud contiene datos inválidos.";
-
-            var problem = new ValidationProblemDetails(errors)
+            var problem = new ValidationProblemDetails(context.ModelState)
             {
                 Status = StatusCodes.Status400BadRequest,
                 Title = ReasonPhrases.GetReasonPhrase(StatusCodes.Status400BadRequest),
-                Detail = firstError,
+                Detail = detail,
                 Instance = context.HttpContext.Request.Path,
             };
             problem.Extensions["code"] = ErrorCodes.ModelValidation;
 
             return new BadRequestObjectResult(problem)
             {
-                ContentTypes = { "application/problem+json" }
+                ContentTypes = { "application/problem+json" },
             };
         };
     });
 
-builder.Services.AddCors(options =>
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen(options =>
 {
-    options.AddPolicy(corsPolicyName, policy =>
+    options.SwaggerDoc("v1", new OpenApiInfo
     {
-        if (allowedOrigins.Length > 0)
-        {
-            policy.WithOrigins(allowedOrigins)
-                .AllowAnyHeader()
-                .AllowAnyMethod();
-        }
+        Title = "InDivizia API",
+        Version = "v1",
+        Description = "API independiente de InDivizia para aplicaciones móviles (Android/iOS) y web.",
+    });
+
+    options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    {
+        Name = "Authorization",
+        Type = SecuritySchemeType.Http,
+        Scheme = "bearer",
+        BearerFormat = "JWT",
+        In = ParameterLocation.Header,
+        Description = "Token JWT emitido por Supabase Auth (Authorization: Bearer <token>).",
+    });
+
+    options.AddSecurityDefinition("EventToken", new OpenApiSecurityScheme
+    {
+        Name = "X-Event-Token",
+        Type = SecuritySchemeType.ApiKey,
+        In = ParameterLocation.Header,
+        Description = "Token de lectura o edición compartido de la vaca (X-Event-Token).",
     });
 });
+
+var origins = builder.Configuration.GetSection("Cors:Origins").Get<string[]>();
+if (origins is not { Length: > 0 })
+{
+    origins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
+}
+
+if (origins is { Length: > 0 })
+{
+    builder.Services.AddCors(options =>
+    {
+        options.AddDefaultPolicy(policy =>
+        {
+            policy.WithOrigins(origins)
+                .AllowAnyHeader()
+                .AllowAnyMethod();
+        });
+    });
+}
+
+var supabaseUrl = builder.Configuration["Supabase:Url"]?.Trim().TrimEnd('/');
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        if (!string.IsNullOrWhiteSpace(supabaseUrl))
+        {
+            var issuer = $"{supabaseUrl}/auth/v1";
+            options.Authority = issuer;
+            options.MetadataAddress = $"{issuer}/.well-known/openid-configuration";
+            options.RequireHttpsMetadata = supabaseUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+            options.TokenValidationParameters = new TokenValidationParameters
+            {
+                ValidateIssuer = true,
+                ValidIssuer = issuer,
+                ValidateAudience = true,
+                ValidAudience = "authenticated",
+                ValidateLifetime = true,
+                NameClaimType = "sub",
+            };
+        }
+
+        options.Events = new JwtBearerEvents
+        {
+            OnChallenge = async context =>
+            {
+                context.HandleResponse();
+                var problem = new ProblemDetails
+                {
+                    Status = StatusCodes.Status401Unauthorized,
+                    Title = ReasonPhrases.GetReasonPhrase(StatusCodes.Status401Unauthorized),
+                    Detail = "Se requiere un token Bearer válido de Supabase Auth.",
+                    Instance = context.Request.Path,
+                };
+                problem.Extensions["code"] = ErrorCodes.UnauthorizedUser;
+
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                context.Response.ContentType = "application/problem+json";
+                await context.Response.WriteAsJsonAsync(problem);
+            },
+        };
+    });
+
+builder.Services.AddAuthorization();
+
+int permitLimit = builder.Configuration.GetValue("RateLimiting:WritePermitLimit", 100);
+int windowMinutes = builder.Configuration.GetValue("RateLimiting:WriteWindowMinutes", 1);
 
 builder.Services.AddRateLimiter(options =>
 {
@@ -90,7 +166,7 @@ builder.Services.AddRateLimiter(options =>
         {
             Status = StatusCodes.Status429TooManyRequests,
             Title = ReasonPhrases.GetReasonPhrase(StatusCodes.Status429TooManyRequests),
-            Detail = "Demasiadas solicitudes. Intenta nuevamente en unos segundos.",
+            Detail = "Demasiadas solicitudes de escritura. Espera un momento antes de reintentar.",
             Instance = context.HttpContext.Request.Path,
         };
         problem.Extensions["code"] = ErrorCodes.RateLimitExceeded;
@@ -99,97 +175,110 @@ builder.Services.AddRateLimiter(options =>
         await context.HttpContext.Response.WriteAsJsonAsync(problem, cancellationToken);
     };
 
-    options.AddPolicy(writeRateLimitPolicy, httpContext =>
-        RateLimitPartition.GetFixedWindowLimiter(
-            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+    options.AddPolicy("write", httpContext =>
+    {
+        string ip = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: ip,
             factory: _ => new FixedWindowRateLimiterOptions
             {
-                PermitLimit = Math.Max(1, writePermitLimit),
-                Window = TimeSpan.FromMinutes(Math.Max(1, writeWindowMinutes)),
-                QueueLimit = 0
-            }));
+                PermitLimit = Math.Max(1, permitLimit),
+                Window = TimeSpan.FromMinutes(Math.Max(1, windowMinutes)),
+                QueueLimit = 0,
+            });
+    });
 });
 
-builder.Services.AddHealthChecks();
-builder.Services.AddScoped<ISplitService, SplitService>();
-builder.Services.AddScoped<EventService>();
-builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddHealthChecks()
+    .AddCheck<DatabaseHealthCheck>("database");
 
-builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+builder.Services.AddScoped<ISplitService, SplitService>();
+builder.Services.AddScoped<IEventService, EventService>();
+builder.Services.AddInfrastructure(builder.Configuration);
 
 var app = builder.Build();
 
-if (builder.Configuration.GetValue("Database:AutoMigrate", true))
+bool autoMigrate = app.Configuration.GetValue("Database:AutoMigrate", true);
+if (autoMigrate)
 {
-    var migrationsConn = builder.Configuration.GetConnectionString("Migrations");
-    if (!string.IsNullOrWhiteSpace(migrationsConn))
-    {
-        await using var migrationDb = DependencyInjection.CreateMigrationDbContext(builder.Configuration);
-        await ApplyDatabaseSchemaAsync(migrationDb);
-    }
-    else
-    {
-        using var scope = app.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await ApplyDatabaseSchemaAsync(db);
-    }
+    using var scope = app.Services.CreateScope();
+    var initializer = scope.ServiceProvider.GetRequiredService<IDatabaseInitializer>();
+    await initializer.InitializeAsync();
 }
 
-static async Task ApplyDatabaseSchemaAsync(AppDbContext db)
-{
-    if (db.Database.IsRelational() && db.Database.GetMigrations().Any())
-    {
-        await db.Database.MigrateAsync();
-    }
-    else
-    {
-        await db.Database.EnsureCreatedAsync();
-    }
-}
-
+app.UseForwardedHeaders();
 app.UseExceptionHandler();
 
 app.UseStatusCodePages(async statusCodeContext =>
 {
-    var httpContext = statusCodeContext.HttpContext;
-    if (httpContext.Response.HasStarted) return;
+    var response = statusCodeContext.HttpContext.Response;
+    if (response.HasStarted) return;
 
-    int status = httpContext.Response.StatusCode;
+    int status = response.StatusCode;
     var problem = new ProblemDetails
     {
         Status = status,
         Title = ReasonPhrases.GetReasonPhrase(status),
-        Instance = httpContext.Request.Path,
+        Detail = ReasonPhrases.GetReasonPhrase(status),
+        Instance = statusCodeContext.HttpContext.Request.Path,
     };
     problem.Extensions["code"] = $"HTTP_{status}";
 
-    httpContext.Response.ContentType = "application/problem+json";
-    await httpContext.Response.WriteAsJsonAsync(problem);
+    response.ContentType = "application/problem+json";
+    await response.WriteAsJsonAsync(problem);
 });
 
-if (app.Environment.IsDevelopment())
+bool swaggerEnabled = app.Environment.IsDevelopment()
+    || app.Configuration.GetValue("Swagger:Enabled", false);
+if (swaggerEnabled)
 {
     app.UseSwagger();
     app.UseSwaggerUI();
 }
 
-if (builder.Configuration.GetValue<bool>("Security:EnableHttpsRedirection"))
+if (app.Configuration.GetValue("Security:EnableHttpsRedirection", false))
 {
     app.UseHttpsRedirection();
 }
 
-app.UseDefaultFiles();
-app.UseStaticFiles();
-
-if (allowedOrigins.Length > 0)
+if (origins is { Length: > 0 })
 {
-    app.UseCors(corsPolicyName);
+    app.UseCors();
 }
 
+app.UseAuthentication();
+app.UseAuthorization();
 app.UseRateLimiter();
 
-app.MapHealthChecks("/health");
+bool serveStaticWeb = app.Configuration.GetValue("Hosting:ServeStaticWeb", true)
+    && !string.IsNullOrWhiteSpace(app.Environment.WebRootPath)
+    && Directory.Exists(app.Environment.WebRootPath);
+
+if (serveStaticWeb)
+{
+    app.UseDefaultFiles();
+    app.UseStaticFiles();
+}
+
+app.MapHealthChecks("/health", new HealthCheckOptions
+{
+    ResponseWriter = async (context, report) =>
+    {
+        context.Response.ContentType = "application/json";
+        var payload = new
+        {
+            status = report.Status.ToString(),
+            checks = report.Entries.Select(entry => new
+            {
+                name = entry.Key,
+                status = entry.Value.Status.ToString(),
+                description = entry.Value.Description,
+            }),
+        };
+        await context.Response.WriteAsync(JsonSerializer.Serialize(payload));
+    },
+});
+
 app.MapControllers();
 
 app.Run();

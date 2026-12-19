@@ -1,61 +1,39 @@
-# Decisiones técnicas — Ejecución 1A
+# Decisiones técnicas — Backend independiente y listo para móvil
 
-## Alcance de esta iteración
-Se agregó persistencia (EF Core + SQLite/Postgres), endpoints REST bajo `/api/v1/events`, `ProblemDetails` con campo `code` estable, tokens de evento (`ReadToken` / `EditToken`), normalización de nombres (`NameNormalizer`) y rate limiting en escritura.
+## Arquitectura por capas (Clean / Hexagonal)
+- **`InDivizia.Domain`:** entidades puras (`Event`, `Expense`, `PersonAlias`, `SplitResult`, `Transfer`, `PersonSummary`, `Category`) sin dependencias externas. Incluye `OwnerUserId`, `Mode` y `UpdatedAt` en `Event`, y `ReceiptPath` + `CreatedAt` (UTC) en `Expense`.
+- **`InDivizia.Application`:** casos de uso (`EventService`, `SplitService`), puertos (`IEventService`, `ISplitService`, `IEventRepository`, `IDatabaseInitializer`, `IDatabaseHealthProbe`), modelos de comando (`EventModels.cs`) y validaciones/códigos (`ErrorCodes`, `ValidationRules`, `NameNormalizer`, `TokenGenerator`).
+- **`InDivizia.Infrastructure`:** `AppDbContext` (con conversión UTC consistente para PostgreSQL/SQLite), `EventRepository` (orden determinista de gastos/aliases y listado por dueño), `DatabaseInitializer`, `DatabaseHealthProbe` y `AppDbContextFactory` (`IDesignTimeDbContextFactory` para correr `dotnet ef` sin depender de `Api`).
+- **`InDivizia.Api`:** capa HTTP REST desacoplada de Entity Framework Core. Solo depende de interfaces de `Application` (`IEventService`, `ISplitService`, `IDatabaseInitializer`, `IDatabaseHealthProbe`).
 
-Se mantuvo intacto:
-- Algoritmo de `SplitService` (incluyendo minimización exacta con bitmask DP hasta 16 saldos no nulos y reparto exacto de centavos).
-- Frontend en `frontend/` (compatible con `POST /api/split` y con lectura de `ProblemDetails.detail`).
-- `Dockerfile` endurecido con `USER $APP_UID` y `HEALTHCHECK` contra `/health`.
+## Endpoints (`/api/v1/events`)
+- `GET    /api/v1/events`                            → requiere JWT de Supabase Auth (`Bearer`), lista las vacas del usuario (`EventSummaryResponse`)
+- `POST   /api/v1/events`                            → crea vaca (`readToken`, `editToken`; si hay JWT asocia `OwnerUserId`)
+- `GET    /api/v1/events/{id}`                       → acepta `X-Event-Token` (`read`/`edit`) o JWT del dueño
+- `PATCH  /api/v1/events/{id}`                       → requiere `editToken` o JWT del dueño (`name`/`type`/`mode`/`estimatedPeople`/`aliases`)
+- `DELETE /api/v1/events/{id}`                       → requiere `editToken` o JWT del dueño
+- `POST   /api/v1/events/{id}/expenses`              → requiere `editToken` o JWT del dueño (soporta `receiptPath`)
+- `PUT    /api/v1/events/{id}/expenses/{expenseId}`  → requiere `editToken` o JWT del dueño
+- `DELETE /api/v1/events/{id}/expenses/{expenseId}`  → requiere `editToken` o JWT del dueño
+- `POST   /api/v1/events/{id}/expenses/batch`        → requiere `editToken` o JWT del dueño (`names[]` y/o `count`)
+- `GET    /api/v1/events/{id}/settlement`            → acepta `readToken`, `editToken` o JWT del dueño
+- `POST   /api/split`                                → compatibilidad stateless sin auth
+- `GET    /health`                                   → healthcheck real (verifica conectividad con DB vía `IDatabaseHealthProbe`)
 
-## Endpoints
-- `POST   /api/v1/events`                            → crea evento, devuelve tokens (`readToken`, `editToken`)
-- `GET    /api/v1/events/{id}`                       → requiere `readToken` o `editToken`
-- `PATCH  /api/v1/events/{id}`                       → requiere `editToken` (`name`/`type`/`estimatedPeople`/`aliases`)
-- `DELETE /api/v1/events/{id}`                       → requiere `editToken`
-- `POST   /api/v1/events/{id}/expenses`              → requiere `editToken`
-- `PUT    /api/v1/events/{id}/expenses/{expenseId}`  → requiere `editToken`
-- `DELETE /api/v1/events/{id}/expenses/{expenseId}`  → requiere `editToken`
-- `POST   /api/v1/events/{id}/expenses/batch`        → requiere `editToken` (`names[]` y/o `count`)
-- `GET    /api/v1/events/{id}/settlement`            → requiere `readToken` o `editToken`
-- `POST   /api/split`                                → compatibilidad stateless sin auth (errores en formato `ProblemDetails`)
-- `GET    /health`                                   → healthcheck
+## Autenticación híbrida (Supabase Auth + Tokens compartidos)
+- **Usuarios logueados (Android Studio):** JWT Bearer emitido por Supabase Auth (`Supabase:Url`), validado mediante OIDC/JWKS (`{Supabase:Url}/auth/v1`).
+- **Invitados sin cuenta (Web / compartir por WhatsApp):** `X-Event-Token` (`ReadToken` / `EditToken` de 256 bits comparados con `FixedTimeEquals`).
 
-## Aliases
-Los aliases se actualizan vía `PATCH /api/v1/events/{id}` con `aliases` (`[{ personKey, alias }]`). Si un alias llega vacío, se omite/borra. `PersonKey` se normaliza con `NameNormalizer.Normalize`.
-
-## Normalización de nombres
-`NameNormalizer.Normalize`:
-- Colapsa espacios.
-- Quita acentos (`FormD` + elimina `NonSpacingMark` + `FormC`).
-- Convierte a minúsculas (`ToLowerInvariant`).
-
-Se usa en 1A para deduplicación en batch, `PersonAlias.PersonKey` y conteo de personas distintas por evento.
-
-## Límites
-- `MaxPeoplePerEvent = 500` personas distintas por nombre normalizado.
-- `MaxExpensesPerEvent = 2000` gastos por evento.
-- `MaxNameLength = 60`, `MaxDescriptionLength = 200`, `MaxAmount = 1_000_000_000m`.
-
-## Generación de "Invitado N"
-`Event.GuestCounter` lleva un contador monotónico por evento: renombrar `"Invitado 1"` no libera el número `1`, evitando etiquetas duplicadas.
-
-## Tokens
-256 bits (`RandomNumberGenerator.Fill`) codificados en hexadecimal (64 caracteres). Validación en tiempo constante (`CryptographicOperations.FixedTimeEquals`) mediante el header `X-Event-Token`.
-
-## Rate limiting, Body y CORS
-- Fixed window por IP en política `"write"` (`RateLimiting:WritePermitLimit = 100`, `RateLimiting:WriteWindowMinutes = 1`).
-- `MaxRequestBodySize = 1_000_000` bytes (1 MB).
-- CORS (`Cors:Origins`) vacío por defecto en producción y habilitado para `http://localhost:5173` en Development.
+## Despliegue independiente para app móvil
+- `Hosting:ServeStaticWeb`: `true` por defecto si existe `wwwroot` (compatible con `Dockerfile` combinado); `false` en `Dockerfile.api` para ejecutar el backend 100 % independiente como API pura sin frontend web.
+- `UseForwardedHeaders`: habilitado antes de `UseRateLimiter` para identificar la IP real de clientes móviles detrás de proxies/balanceadores en la nube.
+- Swagger/OpenAPI: incluye esquemas de seguridad `Bearer` y `EventToken`, habilitado en desarrollo o con `Swagger:Enabled=true`.
 
 ## ProblemDetails
 Códigos estables devueltos en `extensions["code"]`:
-`MODEL_VALIDATION`, `TOKEN_MISSING`, `TOKEN_INVALID`, `EVENT_NOT_FOUND`, `EXPENSE_NOT_FOUND`, `EVENT_NAME_REQUIRED`, `NAME_TOO_LONG`, `DESCRIPTION_TOO_LONG`, `EVENT_TYPE_INVALID`, `ESTIMATED_PEOPLE_INVALID`, `CATEGORY_INVALID`, `AMOUNT_NEGATIVE`, `AMOUNT_INVALID_DECIMALS`, `AMOUNT_TOO_LARGE`, `TOO_MANY_PEOPLE`, `TOO_MANY_EXPENSES`, `EXPENSE_LIST_EMPTY`, `EXPENSE_PAID_BY_REQUIRED`, `BATCH_EMPTY`, `BATCH_INVALID_COUNT`, `SPLIT_VALIDATION_ERROR`, `RATE_LIMIT_EXCEEDED`, `HTTP_xxx`, `INTERNAL_ERROR`.
+`MODEL_VALIDATION`, `INVALID_JSON`, `TOKEN_MISSING`, `TOKEN_INVALID`, `UNAUTHORIZED_USER`, `EVENT_NOT_FOUND`, `EXPENSE_NOT_FOUND`, `EVENT_NAME_REQUIRED`, `NAME_TOO_LONG`, `DESCRIPTION_TOO_LONG`, `RECEIPT_PATH_TOO_LONG`, `EVENT_TYPE_INVALID`, `EVENT_MODE_INVALID`, `ESTIMATED_PEOPLE_INVALID`, `CATEGORY_INVALID`, `AMOUNT_NEGATIVE`, `AMOUNT_INVALID_DECIMALS`, `AMOUNT_TOO_LARGE`, `TOO_MANY_PEOPLE`, `TOO_MANY_EXPENSES`, `EXPENSE_LIST_EMPTY`, `EXPENSE_PAID_BY_REQUIRED`, `BATCH_EMPTY`, `BATCH_INVALID_COUNT`, `SPLIT_VALIDATION_ERROR`, `RATE_LIMIT_EXCEEDED`, `DATABASE_UNAVAILABLE`, `HTTP_xxx`, `INTERNAL_ERROR`.
 
-## Base de datos, Supabase y separación Runtime vs Migraciones
-- **`Database:Provider`:** `"Sqlite"` (por defecto local) o `"Postgres"` / `"PostgreSQL"` (Supabase o cualquier Postgres estándar).
-- **`ConnectionStrings:Default`:** cadena de runtime usada por `AppDbContext` en las peticiones HTTP. Para Supabase se recomienda **Session Pooler** (`puerto 5432` en `*.pooler.supabase.com` si la red es solo IPv4) o **Transaction Pooler** (`puerto 6543`) con `SSL Mode=Require;Command Timeout=60`.
-- **`ConnectionStrings:Migrations` (opcional):** cadena dedicada para inicializar esquema/migraciones al arrancar (`Program.cs`). Permite usar **Direct connection** (`db.<ref>.supabase.co:5432`, IPv6) o **Session mode** para migraciones mientras la app en runtime usa Transaction mode (`6543`). Si está vacía, usa `ConnectionStrings:Default`.
-- **`Database:AutoMigrate`:** `true` por defecto (ejecuta `MigrateAsync()` si hay migraciones o `EnsureCreatedAsync()` si aún no hay migraciones). En despliegues con migraciones en CI se puede poner en `false`.
-- **Seguridad y secretos:** `InDivizia.Api` tiene `dotnet user-secrets` inicializado (`UserSecretsId`) para no guardar contraseñas en `appsettings*.json`. Al conectar con el usuario `postgres` de Supabase, Row Level Security (RLS) queda omitida por privilegios de superusuario, por lo que el control de acceso descansa en los tokens `X-Event-Token` validados por `EventService`.
-
+## Base de datos, Supabase, Realtime y Storage
+- **`Database:Provider`:** `"Sqlite"` (local/tests) o `"Postgres"` (Supabase).
+- **`ConnectionStrings:Default` / `ConnectionStrings:Migrations`:** permite separar Session/Transaction pooler en runtime de conexión directa/Session para migraciones.
+- **`supabase/setup-realtime-and-storage.sql`:** script SQL idempotente para activar RLS de lectura, publicación `supabase_realtime` (`events`, `expenses`, `person_aliases`) y bucket privado `receipts` para comprobantes desde Android Studio.

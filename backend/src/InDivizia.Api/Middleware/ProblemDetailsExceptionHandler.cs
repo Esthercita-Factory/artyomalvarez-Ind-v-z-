@@ -35,10 +35,23 @@ public sealed class ProblemDetailsExceptionHandler : IExceptionHandler
                 detail = appEx.Message;
                 break;
 
+            case BadHttpRequestException badRequestEx:
+                statusCode = badRequestEx.StatusCode;
+                code = ErrorCodes.InvalidJson;
+                detail = "El cuerpo de la solicitud no tiene un formato JSON válido o supera el límite permitido.";
+                break;
+
             case ArgumentException argEx:
                 statusCode = StatusCodes.Status400BadRequest;
                 code = ErrorCodes.SplitValidationError;
                 detail = argEx.Message;
+                break;
+
+            case TimeoutException:
+                _logger.LogWarning(exception, "Timeout al procesar {Path}", httpContext.Request.Path);
+                statusCode = StatusCodes.Status503ServiceUnavailable;
+                code = ErrorCodes.DatabaseUnavailable;
+                detail = "El servicio tardó demasiado en responder. Inténtalo de nuevo en unos segundos.";
                 break;
 
             default:

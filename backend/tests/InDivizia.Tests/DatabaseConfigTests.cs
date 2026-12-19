@@ -67,4 +67,23 @@ public class DatabaseConfigTests
 
         Assert.Equal("Data Source=runtime.db", db.Database.GetConnectionString());
     }
+
+    [Fact]
+    public void GenerateCreateScript_ForPostgres_IncludesEventsExpensesAndAliasesTables()
+    {
+        var optionsBuilder = new DbContextOptionsBuilder<AppDbContext>();
+        DependencyInjection.ConfigureDbContext(
+            optionsBuilder,
+            "Postgres",
+            "Host=localhost;Database=postgres;Username=postgres;Password=secret");
+
+        using var db = new AppDbContext(optionsBuilder.Options);
+        var script = db.Database.GenerateCreateScript();
+
+        Assert.Contains("CREATE TABLE events", script);
+        Assert.Contains("CREATE TABLE expenses", script);
+        Assert.Contains("CREATE TABLE person_aliases", script);
+        Assert.Contains("\"OwnerUserId\"", script);
+        Assert.Contains("\"ReceiptPath\"", script);
+    }
 }

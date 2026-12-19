@@ -21,6 +21,8 @@ public static class DependencyInjection
         });
 
         services.AddScoped<IEventRepository, EventRepository>();
+        services.AddScoped<IDatabaseInitializer, DatabaseInitializer>();
+        services.AddScoped<IDatabaseHealthProbe, DatabaseHealthProbe>();
         return services;
     }
 
