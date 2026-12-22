@@ -2,6 +2,7 @@ services:
   - type: web
     name: indivizanrm
     runtime: docker
+    plan: free
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
     envVars:
@@ -19,3 +20,9 @@ services:
         value: "false"
       - key: Security__EnableHttpsRedirection
         value: "false"
+      - key: DOTNET_EnableWriteXorExecute
+        value: "0"
+      - key: DOTNET_GCHeapHardLimit
+        value: "0x14000000"
+      - key: DOTNET_GCServer
+        value: "0"

@@ -33,6 +33,15 @@ public sealed class ProblemDetailsExceptionHandler : IExceptionHandler
                 statusCode = appEx.StatusCode;
                 code = appEx.Code;
                 detail = appEx.Message;
+                if (statusCode is StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden)
+                {
+                    _logger.LogWarning(
+                        "Acceso rechazado ({StatusCode}, {Code}) en {Method} {Path}",
+                        statusCode,
+                        code,
+                        httpContext.Request.Method,
+                        httpContext.Request.Path);
+                }
                 break;
 
             case BadHttpRequestException badRequestEx:
@@ -42,9 +51,12 @@ public sealed class ProblemDetailsExceptionHandler : IExceptionHandler
                 break;
 
             case ArgumentException argEx:
+                _logger.LogWarning(argEx, "ArgumentException no mapeada en {Path}", httpContext.Request.Path);
                 statusCode = StatusCodes.Status400BadRequest;
                 code = ErrorCodes.SplitValidationError;
-                detail = argEx.Message;
+                detail = _env.IsDevelopment()
+                    ? argEx.Message
+                    : "Los datos ingresados no son válidos.";
                 break;
 
             case TimeoutException:

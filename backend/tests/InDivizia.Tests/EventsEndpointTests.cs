@@ -152,6 +152,17 @@ public class EventsEndpointTests : IClassFixture<ApiFactory>
         Assert.Equal("ana", singleAlias.PersonKey);
         Assert.Equal("@ana-nequi", singleAlias.Alias);
 
+        using var patchSameAlias = new HttpRequestMessage(
+            HttpMethod.Patch,
+            $"/api/v1/events/{created.Id}")
+        {
+            Content = JsonContent.Create(new UpdateEventRequest(
+                Aliases: [new AliasDto("Ána", "@ana-nequi")]))
+        };
+        patchSameAlias.Headers.Add("X-Event-Token", created.EditToken);
+        var repeatAliasResponse = await _client.SendAsync(patchSameAlias);
+        Assert.Equal(HttpStatusCode.OK, repeatAliasResponse.StatusCode);
+
         // Calcular liquidación con ReadToken
         using var settleReq = new HttpRequestMessage(
             HttpMethod.Get,
@@ -174,6 +185,52 @@ public class EventsEndpointTests : IClassFixture<ApiFactory>
         var afterDelResp = await _client.SendAsync(afterDelReq);
         Assert.Equal(HttpStatusCode.NotFound, afterDelResp.StatusCode);
         Assert.Equal(ErrorCodes.EventNotFound, await ReadProblemCodeAsync(afterDelResp));
+    }
+
+    [Fact]
+    public async Task UpdateAliases_RejectsNullDuplicateAndOversizedLists()
+    {
+        var createResp = await _client.PostAsJsonAsync(
+            "/api/v1/events",
+            new CreateEventRequest("Evento de alias", "Juntada", 2));
+        var created = await createResp.Content.ReadFromJsonAsync<CreateEventResponse>(JsonOptions);
+        Assert.NotNull(created);
+
+        using var nullAliasRequest = new HttpRequestMessage(
+            HttpMethod.Patch,
+            $"/api/v1/events/{created!.Id}")
+        {
+            Content = JsonContent.Create(new { aliases = new object?[] { null } })
+        };
+        nullAliasRequest.Headers.Add("X-Event-Token", created.EditToken);
+        var nullAliasResponse = await _client.SendAsync(nullAliasRequest);
+        Assert.Equal(HttpStatusCode.BadRequest, nullAliasResponse.StatusCode);
+
+        using var duplicateAliasRequest = new HttpRequestMessage(
+            HttpMethod.Patch,
+            $"/api/v1/events/{created.Id}")
+        {
+            Content = JsonContent.Create(new UpdateEventRequest(
+                Aliases: [new AliasDto("Jose", "@uno"), new AliasDto("José", "@dos")]))
+        };
+        duplicateAliasRequest.Headers.Add("X-Event-Token", created.EditToken);
+        var duplicateAliasResponse = await _client.SendAsync(duplicateAliasRequest);
+        Assert.Equal(HttpStatusCode.BadRequest, duplicateAliasResponse.StatusCode);
+        Assert.Equal(ErrorCodes.AliasInvalid, await ReadProblemCodeAsync(duplicateAliasResponse));
+
+        var aliases = Enumerable.Range(0, 501)
+            .Select(index => new AliasDto($"Persona {index}", $"@cuenta{index}"))
+            .ToList();
+        using var oversizedAliasRequest = new HttpRequestMessage(
+            HttpMethod.Patch,
+            $"/api/v1/events/{created.Id}")
+        {
+            Content = JsonContent.Create(new UpdateEventRequest(Aliases: aliases))
+        };
+        oversizedAliasRequest.Headers.Add("X-Event-Token", created.EditToken);
+        var oversizedAliasResponse = await _client.SendAsync(oversizedAliasRequest);
+        Assert.Equal(HttpStatusCode.BadRequest, oversizedAliasResponse.StatusCode);
+        Assert.Equal(ErrorCodes.TooManyAliases, await ReadProblemCodeAsync(oversizedAliasResponse));
     }
 
     private static async Task<string?> ReadProblemCodeAsync(HttpResponseMessage response)

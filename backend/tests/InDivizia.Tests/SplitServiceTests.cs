@@ -171,6 +171,22 @@ public class SplitServiceTests
     }
 
     [Fact]
+    public void CalculateSplit_WithAccentVariants_GroupsTheSamePerson()
+    {
+        List<Expense> expenses =
+        [
+            Expense("José", 60m),
+            Expense("Jose", 40m),
+            Expense("Ana", 0m)
+        ];
+
+        var result = _service.CalculateSplit(expenses);
+
+        Assert.Equal(2, result.People.Count);
+        Assert.Equal(100m, result.People.Single(person => person.Name == "José").TotalPaid);
+    }
+
+    [Fact]
     public void CalculateSplit_WhenShareHasRepeatingDecimals_ClosesEveryCent()
     {
         List<Expense> expenses =

@@ -23,6 +23,7 @@ import {
 } from "./state.js";
 import {
   getActiveEventId,
+  hasStorageWarning,
   getMode,
   getUserName,
   loadEvents,
@@ -39,6 +40,7 @@ import {
   generateId,
   minMax,
   normalizeDisplayName,
+  transferKey,
 } from "./utils.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -62,6 +64,8 @@ let events = loadEvents();
 let activeEventId = getActiveEventId(events);
 let currentMode = activeEvent().mode || getMode();
 let expenses = activeEvent().expenses;
+paidTransfers = new Set(activeEvent().paidTransfers ?? []);
+let storageWarningShown = false;
 
 function activeEvent() {
   return events.find((event) => event.id === activeEventId) ?? events[0];
@@ -70,7 +74,14 @@ function activeEvent() {
 function saveState() {
   activeEvent().expenses = expenses;
   activeEvent().mode = currentMode;
-  saveEvents(events, activeEventId);
+  activeEvent().paidTransfers = [...paidTransfers];
+  const saved = saveEvents(events, activeEventId);
+  if (!saved) {
+    showStorageWarning();
+  } else {
+    storageWarningShown = false;
+  }
+  return saved;
 }
 
 function prefersReducedMotion() {
@@ -98,6 +109,14 @@ function showToast(message, { actionLabel = "", onAction = null, duration = 3400
     toastActionCallback = null;
     if (actionBtn) actionBtn.hidden = true;
   }, duration);
+}
+
+function showStorageWarning() {
+  if (storageWarningShown) return;
+  showToast("No se pudo guardar en este navegador. Exporta un respaldo para no perder los cambios.", {
+    duration: 7000,
+  });
+  storageWarningShown = true;
 }
 
 function syncCategoryPills() {
@@ -273,17 +292,27 @@ function redrawResults({ scroll = true } = {}) {
   });
 }
 
-function clearQuotas({ confirm = true, silent = false, markPending = false } = {}) {
+function clearQuotas({
+  confirm = true,
+  silent = false,
+  markPending = false,
+  clearPaidTransfers = true,
+} = {}) {
   const hadResults = Boolean(resultadoActual) || !$("#resultados").hidden;
+  if (hadResults && confirm && !window.confirm("¿Deseas limpiar las cuotas y transferencias?")) return;
+
+  if (clearPaidTransfers) {
+    paidTransfers = new Set();
+    activeEvent().paidTransfers = [];
+    saveState();
+  }
+
   if (!hadResults) {
     if (!silent) showToast("No hay cuotas calculadas para limpiar.");
     return;
   }
 
-  if (confirm && !window.confirm("¿Deseas limpiar las cuotas y transferencias?")) return;
-
   resultadoActual = null;
-  paidTransfers = new Set();
   hasPendingChanges = markPending && hadResults;
   $("#resultados").hidden = true;
   $("#balancesList").replaceChildren();
@@ -307,8 +336,8 @@ function clearQuotas({ confirm = true, silent = false, markPending = false } = {
   if (!silent) showToast("Cuotas limpiadas. Los gastos siguen cargados.");
 }
 
-function invalidateResults({ markPending = true } = {}) {
-  clearQuotas({ confirm: false, silent: true, markPending });
+function invalidateResults({ markPending = true, clearPaidTransfers = true } = {}) {
+  clearQuotas({ confirm: false, silent: true, markPending, clearPaidTransfers });
 }
 
 function selectEventById(eventId, { switchToWorkspace = true, closeDialog = false } = {}) {
@@ -317,7 +346,8 @@ function selectEventById(eventId, { switchToWorkspace = true, closeDialog = fals
 
   activeEventId = target.id;
   expenses = target.expenses;
-  invalidateResults({ markPending: false });
+  invalidateResults({ markPending: false, clearPaidTransfers: false });
+  paidTransfers = new Set(target.paidTransfers ?? []);
   hasPendingChanges = false;
   $("#expenseForm").reset();
   finishExpenseEditing();
@@ -368,6 +398,8 @@ function handleRenameAutoGuest(oldName, rawNewName) {
     return;
   }
 
+  paidTransfers = new Set();
+  activeEvent().paidTransfers = [];
   saveState();
   redrawAll();
   if (resultadoActual) redrawResults({ scroll: false });
@@ -551,10 +583,15 @@ $("#inputUserName")?.addEventListener("input", (event) => {
 $("#profileForm")?.addEventListener("submit", (event) => {
   event.preventDefault();
   userName = normalizeDisplayName($("#inputUserName").value);
-  setUserName(userName);
+  const saved = setUserName(userName);
   redrawDashboard();
   updateProfilePreview({ $, name: userName });
-  showToast(userName ? `¡Hola, ${userName}! Nombre guardado.` : "Nombre actualizado.");
+  if (!saved) {
+    showStorageWarning();
+  } else {
+    storageWarningShown = false;
+    showToast(userName ? `¡Hola, ${userName}! Nombre guardado.` : "Nombre actualizado.");
+  }
 });
 
 // Interactividad de Estadísticas
@@ -889,8 +926,12 @@ $("#btnCalcular").addEventListener("click", async () => {
   try {
     const result = await calculateSplit(expenses);
     resultadoActual = result;
-    paidTransfers = new Set();
+    const validTransferKeys = new Set(result.transfers.map(transferKey));
+    paidTransfers = new Set(
+      (activeEvent().paidTransfers ?? []).filter((key) => validTransferKeys.has(key)),
+    );
     hasPendingChanges = false;
+    saveState();
     renderCalcPreview({ $, expenses, hasPendingChanges });
     redrawResults({ scroll: true });
   } catch (error) {
@@ -936,6 +977,8 @@ $("#transfersList").addEventListener("click", async (event) => {
         showToast("¡Listo! Todas las transferencias quedaron marcadas como pagadas.");
       }
     }
+    activeEvent().paidTransfers = [...paidTransfers];
+    saveState();
     redrawResults({ scroll: false });
     return;
   }
@@ -1076,7 +1119,8 @@ $("#eventosList").addEventListener("click", (event) => {
     if (activeEventId === eventData.id) {
       activeEventId = events[0].id;
       expenses = events[0].expenses;
-      invalidateResults();
+      invalidateResults({ clearPaidTransfers: false });
+      paidTransfers = new Set(events[0].paidTransfers ?? []);
       $("#expenseForm").reset();
       finishExpenseEditing();
       resetNameFilter();
@@ -1125,6 +1169,7 @@ $("#eventDialogForm").addEventListener("submit", (event) => {
     mode: "massive",
     estimatedPeople,
     aliases: {},
+    paidTransfers: [],
     expenses: [],
   };
 
@@ -1174,7 +1219,8 @@ $("#inputImportarEventos")?.addEventListener("change", async (event) => {
     statsScope = "all";
     selectedStatsCategory = "";
     expenses = activeEvent().expenses;
-    invalidateResults();
+    invalidateResults({ clearPaidTransfers: false });
+    paidTransfers = new Set(activeEvent().paidTransfers ?? []);
     $("#expenseForm").reset();
     finishExpenseEditing();
     resetNameFilter();
@@ -1195,3 +1241,4 @@ syncEventTypePills();
 setMode(currentMode, { persist: false });
 redrawAll();
 setActiveView("inicio", { scroll: false });
+if (hasStorageWarning()) showStorageWarning();

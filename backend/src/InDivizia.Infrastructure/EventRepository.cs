@@ -12,6 +12,7 @@ public class EventRepository : IEventRepository
 
     public Task<Event?> GetByIdAsync(Guid id, CancellationToken ct = default) =>
         _db.Events
+            .AsSplitQuery()
             .Include(e => e.Expenses.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id))
             .Include(e => e.Aliases.OrderBy(x => x.PersonKey))
             .FirstOrDefaultAsync(e => e.Id == id, ct);
@@ -23,6 +24,7 @@ public class EventRepository : IEventRepository
     {
         return await _db.Events
             .AsNoTracking()
+            .AsSplitQuery()
             .Where(e => e.OwnerUserId == ownerUserId)
             .OrderByDescending(e => e.UpdatedAt)
             .ThenByDescending(e => e.CreatedAt)

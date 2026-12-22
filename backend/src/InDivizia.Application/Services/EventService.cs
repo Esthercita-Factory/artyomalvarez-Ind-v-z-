@@ -1,5 +1,4 @@
-using System.Security.Cryptography;
-using System.Text;
+using System.Text.RegularExpressions;
 using InDivizia.Application.Common;
 using InDivizia.Application.Interfaces;
 using InDivizia.Application.Models;
@@ -9,13 +8,23 @@ namespace InDivizia.Application.Services;
 
 public class EventService : IEventService
 {
+    private static readonly EventAccessPolicy DefaultAccessPolicy = new();
+    private static readonly Regex SafeReceiptPathRegex = new(
+        @"^[a-zA-Z0-9_-]{1,64}(?:/[a-zA-Z0-9_.-]{1,120}){1,3}\.(?:jpg|jpeg|png|webp)$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
     private readonly IEventRepository _repo;
     private readonly ISplitService _split;
+    private readonly IEventAccessPolicy _accessPolicy;
 
-    public EventService(IEventRepository repo, ISplitService split)
+    public EventService(
+        IEventRepository repo,
+        ISplitService split,
+        IEventAccessPolicy? accessPolicy = null)
     {
         _repo = repo;
         _split = split;
+        _accessPolicy = accessPolicy ?? DefaultAccessPolicy;
     }
 
     // ---------- Events ----------
@@ -134,19 +143,43 @@ public class EventService : IEventService
 
         if (command.Aliases is not null)
         {
-            evt.Aliases.Clear();
+            if (command.Aliases.Count > ValidationRules.MaxPeoplePerEvent)
+            {
+                throw new AppException(
+                    ErrorCodes.TooManyAliases,
+                    $"Un evento no puede tener más de {ValidationRules.MaxPeoplePerEvent} alias.");
+            }
+
+            var aliases = new List<PersonAlias>();
+            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
             foreach (var input in command.Aliases)
             {
+                if (input is null)
+                {
+                    throw new AppException(ErrorCodes.AliasInvalid, "La lista contiene un alias nulo.");
+                }
+
                 var key = NameNormalizer.Normalize(input.PersonKey);
                 if (key.Length == 0) continue;
                 var alias = (input.Alias ?? string.Empty).Trim();
                 if (alias.Length == 0) continue;
+                if (!seenKeys.Add(key))
+                {
+                    throw new AppException(
+                        ErrorCodes.AliasInvalid,
+                        "No se pueden repetir llaves o cuentas para una misma persona.");
+                }
+
                 if (alias.Length > ValidationRules.MaxDescriptionLength)
                     throw new AppException(
                         ErrorCodes.DescriptionTooLong,
                         $"La llave/cuenta no puede superar {ValidationRules.MaxDescriptionLength} caracteres.");
-                evt.Aliases.Add(new PersonAlias { EventId = evt.Id, PersonKey = key, Alias = alias });
+
+                aliases.Add(new PersonAlias { EventId = evt.Id, PersonKey = key, Alias = alias });
             }
+
+            evt.Aliases.Clear();
+            evt.Aliases.AddRange(aliases);
         }
 
         evt.UpdatedAt = DateTime.UtcNow;
@@ -162,9 +195,41 @@ public class EventService : IEventService
         CancellationToken ct = default)
     {
         var evt = await GetRequiredEventAsync(id, ct);
-        EnsureAccess(evt, token, userId, requireEdit: true);
+        _accessPolicy.EnsureAccess(evt, token, userId, requireEdit: true);
         _repo.Remove(evt);
         await _repo.SaveChangesAsync(ct);
+    }
+
+    public async Task<Event> RotateTokensAsync(
+        Guid id,
+        string? token,
+        string? userId,
+        bool rotateReadToken = true,
+        bool rotateEditToken = false,
+        CancellationToken ct = default)
+    {
+        var evt = await GetRequiredEventAsync(id, ct);
+        _accessPolicy.EnsureAccess(evt, token, userId, requireEdit: true);
+
+        if (!rotateReadToken && !rotateEditToken)
+        {
+            return evt;
+        }
+
+        if (rotateReadToken)
+        {
+            evt.ReadToken = TokenGenerator.Generate();
+        }
+
+        if (rotateEditToken)
+        {
+            evt.EditToken = TokenGenerator.Generate();
+        }
+
+        evt.UpdatedAt = DateTime.UtcNow;
+        _repo.Update(evt);
+        await _repo.SaveChangesAsync(ct);
+        return evt;
     }
 
     // ---------- Expenses ----------
@@ -367,54 +432,15 @@ public class EventService : IEventService
 
     // ---------- Helpers ----------
 
-    public static bool EnsureAccess(Event evt, string? token, string? userId, bool requireEdit)
-    {
-        bool isOwner = !string.IsNullOrWhiteSpace(userId)
-                       && !string.IsNullOrWhiteSpace(evt.OwnerUserId)
-                       && string.Equals(evt.OwnerUserId, userId.Trim(), StringComparison.Ordinal);
+    public static bool EnsureAccess(Event evt, string? token, string? userId, bool requireEdit) =>
+        DefaultAccessPolicy.EnsureAccess(evt, token, userId, requireEdit);
 
-        if (isOwner)
-            return true;
-
-        EnsureToken(evt, token, requireEdit);
-        return FixedTimeEquals(evt.EditToken, token!);
-    }
-
-    public static void EnsureToken(Event evt, string? token, bool requireEdit)
-    {
-        if (string.IsNullOrWhiteSpace(token))
-            throw new AppException(
-                ErrorCodes.TokenMissing,
-                "Falta el header X-Event-Token.",
-                401);
-
-        var matchEdit = FixedTimeEquals(evt.EditToken, token);
-        var matchRead = FixedTimeEquals(evt.ReadToken, token);
-
-        if (requireEdit && !matchEdit)
-            throw new AppException(
-                ErrorCodes.TokenInvalid,
-                "Se requiere el token de edición.",
-                403);
-
-        if (!requireEdit && !matchEdit && !matchRead)
-            throw new AppException(
-                ErrorCodes.TokenInvalid,
-                "Token inválido.",
-                403);
-    }
+    public static void EnsureToken(Event evt, string? token, bool requireEdit) =>
+        EventAccessPolicy.EnsureToken(evt, token, requireEdit);
 
     private async Task<Event> GetRequiredEventAsync(Guid id, CancellationToken ct) =>
         await _repo.GetByIdAsync(id, ct)
         ?? throw new AppException(ErrorCodes.EventNotFound, "Evento no encontrado.", 404);
-
-    private static bool FixedTimeEquals(string a, string b)
-    {
-        if (a.Length != b.Length) return false;
-        return CryptographicOperations.FixedTimeEquals(
-            Encoding.UTF8.GetBytes(a),
-            Encoding.UTF8.GetBytes(b));
-    }
 
     private static string NormalizeEventType(string rawType)
     {
@@ -467,10 +493,11 @@ public class EventService : IEventService
                 $"La ruta del comprobante no puede superar {ValidationRules.MaxReceiptPathLength} caracteres.");
 
         if (trimmed.Contains("..", StringComparison.Ordinal) ||
-            trimmed.Any(char.IsControl))
+            trimmed.Any(char.IsControl) ||
+            !SafeReceiptPathRegex.IsMatch(trimmed))
             throw new AppException(
                 ErrorCodes.SplitValidationError,
-                "La ruta del comprobante contiene caracteres no permitidos.");
+                "La ruta del comprobante debe ser una clave de imagen relativa válida (.jpg, .png o .webp).");
 
         return trimmed;
     }

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
@@ -25,8 +26,23 @@ builder.WebHost.ConfigureKestrel(options =>
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownIPNetworks.Clear();
-    options.KnownProxies.Clear();
+    options.ForwardLimit = 1;
+    foreach (var value in builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [])
+    {
+        if (!IPAddress.TryParse(value, out var address))
+        {
+            throw new InvalidOperationException(
+                $"ForwardedHeaders:KnownProxies contiene una IP inválida: '{value}'.");
+        }
+
+        options.KnownProxies.Add(address);
+    }
+});
+
+builder.Services.AddHsts(options =>
+{
+    options.MaxAge = TimeSpan.FromDays(365);
+    options.IncludeSubDomains = true;
 });
 
 builder.Services.AddExceptionHandler<ProblemDetailsExceptionHandler>();
@@ -154,7 +170,9 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 
 builder.Services.AddAuthorization();
 
-int permitLimit = builder.Configuration.GetValue("RateLimiting:WritePermitLimit", 100);
+int createPermitLimit = builder.Configuration.GetValue("RateLimiting:CreatePermitLimit", 15);
+int writePermitLimit = builder.Configuration.GetValue("RateLimiting:WritePermitLimit", 60);
+int readPermitLimit = builder.Configuration.GetValue("RateLimiting:ReadPermitLimit", 120);
 int windowMinutes = builder.Configuration.GetValue("RateLimiting:WriteWindowMinutes", 1);
 
 builder.Services.AddRateLimiter(options =>
@@ -162,11 +180,21 @@ builder.Services.AddRateLimiter(options =>
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     options.OnRejected = async (context, cancellationToken) =>
     {
+        var logger = context.HttpContext.RequestServices
+            .GetRequiredService<ILoggerFactory>()
+            .CreateLogger("InDivizia.Security.RateLimit");
+        var clientIp = context.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        logger.LogWarning(
+            "Rate limit excedido por {ClientIp} en {Method} {Path}",
+            clientIp,
+            context.HttpContext.Request.Method,
+            context.HttpContext.Request.Path);
+
         var problem = new ProblemDetails
         {
             Status = StatusCodes.Status429TooManyRequests,
             Title = ReasonPhrases.GetReasonPhrase(StatusCodes.Status429TooManyRequests),
-            Detail = "Demasiadas solicitudes de escritura. Espera un momento antes de reintentar.",
+            Detail = "Demasiadas solicitudes seguidas. Espera un momento antes de reintentar.",
             Instance = context.HttpContext.Request.Path,
         };
         problem.Extensions["code"] = ErrorCodes.RateLimitExceeded;
@@ -175,23 +203,28 @@ builder.Services.AddRateLimiter(options =>
         await context.HttpContext.Response.WriteAsJsonAsync(problem, cancellationToken);
     };
 
-    options.AddPolicy("write", httpContext =>
+    Func<HttpContext, int, RateLimitPartition<string>> buildFixedPartition = (httpContext, limit) =>
     {
         string ip = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
         return RateLimitPartition.GetFixedWindowLimiter(
             partitionKey: ip,
             factory: _ => new FixedWindowRateLimiterOptions
             {
-                PermitLimit = Math.Max(1, permitLimit),
+                PermitLimit = Math.Max(1, limit),
                 Window = TimeSpan.FromMinutes(Math.Max(1, windowMinutes)),
                 QueueLimit = 0,
             });
-    });
+    };
+
+    options.AddPolicy("create", httpContext => buildFixedPartition(httpContext, createPermitLimit));
+    options.AddPolicy("write", httpContext => buildFixedPartition(httpContext, writePermitLimit));
+    options.AddPolicy("read", httpContext => buildFixedPartition(httpContext, readPermitLimit));
 });
 
 builder.Services.AddHealthChecks()
     .AddCheck<DatabaseHealthCheck>("database");
 
+builder.Services.AddScoped<IEventAccessPolicy, EventAccessPolicy>();
 builder.Services.AddScoped<ISplitService, SplitService>();
 builder.Services.AddScoped<IEventService, EventService>();
 builder.Services.AddInfrastructure(builder.Configuration);
@@ -207,6 +240,11 @@ if (autoMigrate)
 }
 
 app.UseForwardedHeaders();
+app.UseMiddleware<SecurityHeadersMiddleware>();
+if (!app.Environment.IsDevelopment())
+{
+    app.UseHsts();
+}
 app.UseExceptionHandler();
 
 app.UseStatusCodePages(async statusCodeContext =>

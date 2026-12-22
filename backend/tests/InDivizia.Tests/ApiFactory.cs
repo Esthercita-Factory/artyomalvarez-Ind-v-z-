@@ -20,7 +20,9 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
                 ["ConnectionStrings:Default"] = $"Data Source={_dbPath}",
                 ["Supabase:Url"] = "",
                 ["Swagger:Enabled"] = "true",
+                ["RateLimiting:CreatePermitLimit"] = "1000",
                 ["RateLimiting:WritePermitLimit"] = "1000",
+                ["RateLimiting:ReadPermitLimit"] = "1000",
                 ["RateLimiting:WriteWindowMinutes"] = "1",
             });
         });

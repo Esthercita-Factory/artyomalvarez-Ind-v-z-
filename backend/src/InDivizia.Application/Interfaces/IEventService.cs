@@ -32,6 +32,14 @@ public interface IEventService
         string? userId = null,
         CancellationToken ct = default);
 
+    Task<Event> RotateTokensAsync(
+        Guid id,
+        string? token,
+        string? userId,
+        bool rotateReadToken = true,
+        bool rotateEditToken = false,
+        CancellationToken ct = default);
+
     Task<Expense> AddExpenseAsync(
         Guid eventId,
         string? token,

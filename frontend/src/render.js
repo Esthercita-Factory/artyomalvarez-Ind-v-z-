@@ -32,6 +32,7 @@ import {
   iconosCategoria,
   initials,
   minMax,
+  transferKey,
 } from "./utils.js";
 
 export { createElement };
@@ -689,7 +690,7 @@ export function renderResults({
       progressEl.textContent = "";
     } else {
       const doneCount = result.transfers.filter((transfer) =>
-        paidTransfers.has(`${transfer.from}->${transfer.to}:${transfer.amount}`),
+        paidTransfers.has(transferKey(transfer)),
       ).length;
       progressEl.hidden = false;
       progressEl.textContent = `${doneCount} de ${result.transfers.length} pagos completados`;
@@ -702,8 +703,8 @@ export function renderResults({
   }
 
   result.transfers.forEach((transfer) => {
-    const transferKey = `${transfer.from}->${transfer.to}:${transfer.amount}`;
-    const isPaid = paidTransfers.has(transferKey);
+    const key = transferKey(transfer);
+    const isPaid = paidTransfers.has(key);
     const alias = getAlias(eventData, transfer.to);
     const row = createElement("article", `transfer-item${isPaid ? " is-paid" : ""}`);
     const top = createElement("div", "transfer-top");
@@ -722,7 +723,7 @@ export function renderResults({
     const copyButton = createElement("button", "copy-btn", "Copiar detalle");
 
     paidButton.type = "button";
-    paidButton.dataset.transferKey = transferKey;
+    paidButton.dataset.transferKey = key;
     paidButton.setAttribute("aria-pressed", String(isPaid));
     aliasInput.type = "text";
     aliasInput.value = alias;

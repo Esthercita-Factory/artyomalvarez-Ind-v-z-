@@ -28,7 +28,10 @@ RUN dotnet publish "InDivizia.Api.csproj" -c Release -o /app/publish /p:UseAppHo
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 EXPOSE 8080
-ENV ConnectionStrings__Default="Data Source=/data/indivizia.db"
+ENV ConnectionStrings__Default="Data Source=/data/indivizia.db" \
+    DOTNET_EnableWriteXorExecute=0 \
+    DOTNET_GCHeapHardLimit=0x14000000 \
+    DOTNET_GCServer=0
 VOLUME ["/data"]
 
 COPY --from=build --chown=$APP_UID:$APP_UID /app/publish .

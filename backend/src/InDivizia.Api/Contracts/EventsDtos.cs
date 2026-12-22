@@ -96,6 +96,10 @@ public sealed record BatchRequest(List<string>? Names = null, int? Count = null)
 
 public sealed record BatchResponse(int Added, int GuestCounter);
 
+public sealed record RotateTokensRequest(bool RotateReadToken = true, bool RotateEditToken = false);
+
+public sealed record RotateTokensResponse(Guid Id, string EditToken, string ReadToken);
+
 public static class EventContractMappings
 {
     public static Expense ToDomain(this ExpenseRequest request)

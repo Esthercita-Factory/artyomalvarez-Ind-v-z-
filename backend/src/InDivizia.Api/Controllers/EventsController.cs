@@ -23,6 +23,7 @@ public class EventsController : ControllerBase
 
     [HttpGet]
     [Authorize]
+    [EnableRateLimiting("read")]
     [ProducesResponseType(typeof(IReadOnlyList<EventSummaryResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<IReadOnlyList<EventSummaryResponse>>> ListMine(
@@ -43,7 +44,7 @@ public class EventsController : ControllerBase
     }
 
     [HttpPost]
-    [EnableRateLimiting("write")]
+    [EnableRateLimiting("create")]
     [ProducesResponseType(typeof(CreateEventResponse), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<CreateEventResponse>> Create(
@@ -69,6 +70,7 @@ public class EventsController : ControllerBase
     }
 
     [HttpGet("{id:guid}")]
+    [EnableRateLimiting("read")]
     [ProducesResponseType(typeof(EventResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -103,6 +105,9 @@ public class EventsController : ControllerBase
     {
         if (request is null)
             throw new AppException(ErrorCodes.SplitValidationError, "El cuerpo de la solicitud es obligatorio.");
+
+        if (request.Aliases?.Any(alias => alias is null) == true)
+            throw new AppException(ErrorCodes.AliasInvalid, "La lista contiene un alias nulo.");
 
         var aliases = request.Aliases?
             .Select(a => new PersonAliasInput(a.PersonKey, a.Alias))
@@ -244,7 +249,31 @@ public class EventsController : ControllerBase
         return Ok(result.ToResponse());
     }
 
+    [HttpPost("{id:guid}/rotate-tokens")]
+    [EnableRateLimiting("write")]
+    [ProducesResponseType(typeof(RotateTokensResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<RotateTokensResponse>> RotateTokens(
+        Guid id,
+        [FromHeader(Name = "X-Event-Token")] string? token,
+        [FromBody] RotateTokensRequest? request,
+        CancellationToken ct)
+    {
+        var evt = await _events.RotateTokensAsync(
+            id,
+            token,
+            GetAuthenticatedUserId(),
+            rotateReadToken: request?.RotateReadToken ?? true,
+            rotateEditToken: request?.RotateEditToken ?? false,
+            ct);
+
+        return Ok(new RotateTokensResponse(evt.Id, evt.EditToken, evt.ReadToken));
+    }
+
     [HttpGet("{eventId:guid}/settlement")]
+    [EnableRateLimiting("read")]
     [ProducesResponseType(typeof(SplitResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]

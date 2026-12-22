@@ -9,7 +9,7 @@ public static class NameNormalizer
     {
         if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
 
-        var trimmed = string.Join(' ', raw.Trim().Split(' ',
+        var trimmed = string.Join(' ', raw.Trim().Split((char[]?)null,
             StringSplitOptions.RemoveEmptyEntries));
 
         var decomposed = trimmed.Normalize(NormalizationForm.FormD);

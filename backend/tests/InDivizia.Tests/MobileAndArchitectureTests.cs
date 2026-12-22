@@ -178,11 +178,78 @@ public class MobileAndArchitectureTests : IClassFixture<ApiFactory>
         var paths = doc.RootElement.GetProperty("paths");
         Assert.True(paths.TryGetProperty("/api/v1/events", out _));
         Assert.True(paths.TryGetProperty("/api/v1/events/{id}", out _));
+        Assert.True(paths.TryGetProperty("/api/v1/events/{id}/rotate-tokens", out _));
         var schemes = doc.RootElement
             .GetProperty("components")
             .GetProperty("securitySchemes");
         Assert.True(schemes.TryGetProperty("Bearer", out _));
         Assert.True(schemes.TryGetProperty("EventToken", out _));
+    }
+
+    [Fact]
+    public async Task SecurityHeaders_AndStrictReceiptValidation_AndTokenRotation_WorkCorrectly()
+    {
+        var createResp = await _client.PostAsJsonAsync(
+            "/api/v1/events",
+            new CreateEventRequest("Seguridad Test", "Juntada", 4));
+
+        Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
+        Assert.Equal("nosniff", createResp.Headers.GetValues("X-Content-Type-Options").Single());
+        Assert.Equal("DENY", createResp.Headers.GetValues("X-Frame-Options").Single());
+        Assert.Equal("no-referrer", createResp.Headers.GetValues("Referrer-Policy").Single());
+        Assert.Contains("frame-ancestors 'none'", createResp.Headers.GetValues("Content-Security-Policy").Single());
+        Assert.True(createResp.Headers.CacheControl?.NoStore ?? false);
+
+        var created = await createResp.Content.ReadFromJsonAsync<CreateEventResponse>(JsonOptions);
+        Assert.NotNull(created);
+
+        // ReceiptPath con esquema o extensión inválida debe rechazarse (400)
+        foreach (var unsafePath in new[] { "javascript:alert(1).jpg", "https://evil.com/a.jpg", "user-1/ev/file.txt" })
+        {
+            using var unsafeReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/events/{created!.Id}/expenses")
+            {
+                Content = JsonContent.Create(new
+                {
+                    paidBy = "Ana",
+                    description = "Comprobante",
+                    category = "Otros",
+                    amount = 10m,
+                    receiptPath = unsafePath,
+                }),
+            };
+            unsafeReq.Headers.Add("X-Event-Token", created.EditToken);
+            var unsafeResp = await _client.SendAsync(unsafeReq);
+            Assert.Equal(HttpStatusCode.BadRequest, unsafeResp.StatusCode);
+        }
+
+        // ReadToken no puede rotar tokens -> 403
+        using var forbiddenRotate = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/events/{created!.Id}/rotate-tokens")
+        {
+            Content = JsonContent.Create(new RotateTokensRequest()),
+        };
+        forbiddenRotate.Headers.Add("X-Event-Token", created.ReadToken);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(forbiddenRotate)).StatusCode);
+
+        // EditToken rota ReadToken -> viejo ReadToken queda inválido y el nuevo funciona
+        using var rotateReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/events/{created.Id}/rotate-tokens")
+        {
+            Content = JsonContent.Create(new RotateTokensRequest(RotateReadToken: true, RotateEditToken: false)),
+        };
+        rotateReq.Headers.Add("X-Event-Token", created.EditToken);
+        var rotateResp = await _client.SendAsync(rotateReq);
+        Assert.Equal(HttpStatusCode.OK, rotateResp.StatusCode);
+        var rotated = await rotateResp.Content.ReadFromJsonAsync<RotateTokensResponse>(JsonOptions);
+        Assert.NotNull(rotated);
+        Assert.Equal(created.EditToken, rotated!.EditToken);
+        Assert.NotEqual(created.ReadToken, rotated.ReadToken);
+
+        using var oldReadReq = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/events/{created.Id}");
+        oldReadReq.Headers.Add("X-Event-Token", created.ReadToken);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(oldReadReq)).StatusCode);
+
+        using var newReadReq = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/events/{created.Id}");
+        newReadReq.Headers.Add("X-Event-Token", rotated.ReadToken);
+        Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(newReadReq)).StatusCode);
     }
 
     private static async Task<string?> ReadProblemCodeAsync(HttpResponseMessage response)

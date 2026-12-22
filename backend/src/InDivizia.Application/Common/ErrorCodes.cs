@@ -21,6 +21,8 @@ public static class ErrorCodes
     public const string AmountInvalidDecimals = "AMOUNT_INVALID_DECIMALS";
     public const string AmountTooLarge = "AMOUNT_TOO_LARGE";
     public const string TooManyPeople = "TOO_MANY_PEOPLE";
+    public const string TooManyAliases = "TOO_MANY_ALIASES";
+    public const string AliasInvalid = "ALIAS_INVALID";
     public const string TooManyExpenses = "TOO_MANY_EXPENSES";
     public const string ExpenseListEmpty = "EXPENSE_LIST_EMPTY";
     public const string ExpensePaidByRequired = "EXPENSE_PAID_BY_REQUIRED";

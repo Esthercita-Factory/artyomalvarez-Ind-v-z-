@@ -48,7 +48,18 @@ export function normalizeDisplayName(name) {
 }
 
 export function canonicalName(name) {
-  return normalizeDisplayName(name).toLocaleLowerCase("es");
+  return normalizeDisplayName(name)
+    .normalize("NFD")
+    .replace(/\p{Mn}/gu, "")
+    .toLocaleLowerCase("es");
+}
+
+export function transferKey(transfer) {
+  return JSON.stringify([
+    transfer.from,
+    transfer.to,
+    Math.round(Number(transfer.amount) * 100),
+  ]);
 }
 
 export function normalizeAutoGuestLabel(name) {

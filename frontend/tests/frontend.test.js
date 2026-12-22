@@ -24,13 +24,20 @@ import {
   STORAGE_VERSION,
   clearMemoryStorage,
   getUserName,
+  hasStorageWarning,
   loadEvents,
   parseBackup,
   saveEvents,
   serializeBackup,
   setUserName,
 } from "../src/storage.js";
-import { formatRelativeDate, generateId, minMax } from "../src/utils.js";
+import {
+  canonicalName,
+  formatRelativeDate,
+  generateId,
+  minMax,
+  transferKey,
+} from "../src/utils.js";
 
 function createMemoryWebStorage() {
   const data = new Map();
@@ -112,6 +119,21 @@ describe("aliases", () => {
 });
 
 describe("utils", () => {
+  it("normalizes names consistently across accents and whitespace", () => {
+    assert.equal(canonicalName("  José   Pérez "), canonicalName("jose perez"));
+  });
+
+  it("creates unambiguous transfer keys with cent-level amounts", () => {
+    assert.notEqual(
+      transferKey({ from: "A->B", to: "C", amount: 10 }),
+      transferKey({ from: "A", to: "B->C", amount: 10 }),
+    );
+    assert.equal(
+      transferKey({ from: "Ana", to: "Beto", amount: 10 }),
+      transferKey({ from: "Ana", to: "Beto", amount: 10.001 }),
+    );
+  });
+
   it("computes minMax on very large arrays without overflowing the stack", () => {
     const values = Array.from({ length: 200_000 }, (_, i) => i - 50_000);
     const { min, max } = minMax(values);
@@ -142,7 +164,7 @@ describe("utils", () => {
 });
 
 describe("storage and backup", () => {
-  it("migrates v1 raw array format and saves v2 wrapped schema", () => {
+  it("migrates v1 raw array format and saves v3 wrapped schema", () => {
     clearMemoryStorage();
     const store = createMemoryWebStorage();
     store.setItem(
@@ -169,7 +191,20 @@ describe("storage and backup", () => {
     saveEvents(events, "evt-1", store);
     const saved = JSON.parse(store.getItem(STORAGE_KEY));
     assert.equal(saved.version, STORAGE_VERSION);
+    assert.equal(saved.version, 3);
     assert.equal(saved.events.length, 1);
+  });
+
+  it("preserves paid transfer markers through backup import", () => {
+    const eventData = {
+      id: "evt-1",
+      name: "Viaje",
+      expenses: [],
+      paidTransfers: ['["Ana","Beto",1000]'],
+    };
+    const imported = parseBackup(serializeBackup([eventData], "evt-1"));
+
+    assert.deepEqual(imported.events[0].paidTransfers, ['["Ana","Beto",1000]']);
   });
 
   it("falls back to memory when localStorage throws", () => {
@@ -191,6 +226,29 @@ describe("storage and backup", () => {
 
     const reloaded = loadEvents(brokenStore);
     assert.equal(reloaded[0].name, "En memoria");
+    assert.equal(hasStorageWarning(), true);
+  });
+
+  it("handles a localStorage accessor that throws", () => {
+    clearMemoryStorage();
+    const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      get() {
+        throw new Error("SecurityError");
+      },
+    });
+
+    try {
+      assert.equal(getUserName(), "");
+      assert.equal(hasStorageWarning(), true);
+    } finally {
+      if (previousWindow) {
+        Object.defineProperty(globalThis, "window", previousWindow);
+      } else {
+        delete globalThis.window;
+      }
+    }
   });
 
   it("round-trips backup JSON and rejects invalid backups", () => {

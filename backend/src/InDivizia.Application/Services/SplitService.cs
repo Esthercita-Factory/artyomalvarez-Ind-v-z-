@@ -94,8 +94,14 @@ public class SplitService : ISplitService
 
         decimal total = expenses.Sum(expense => expense.Amount);
         var gastosAgrupados = expenses
-            .GroupBy(expense => NormalizeDisplayName(expense.PaidBy), StringComparer.OrdinalIgnoreCase)
-            .OrderBy(grupo => grupo.Key, StringComparer.OrdinalIgnoreCase)
+            .GroupBy(expense => NameNormalizer.Normalize(expense.PaidBy), StringComparer.Ordinal)
+            .Select(grupo => new
+            {
+                Key = grupo.Key,
+                DisplayName = NormalizeDisplayName(grupo.First().PaidBy),
+                Expenses = grupo
+            })
+            .OrderBy(grupo => grupo.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         int cantidadPersonas = gastosAgrupados.Count;
@@ -118,11 +124,11 @@ public class SplitService : ISplitService
             .Select((grupo, indice) =>
             {
                 decimal fairShare = cuotaBase + (indice < centavosRestantes ? 0.01m : 0m);
-                decimal totalPaid = grupo.Sum(gasto => gasto.Amount);
+                decimal totalPaid = grupo.Expenses.Sum(gasto => gasto.Amount);
 
                 return new PersonSummary
                 {
-                    Name = grupo.Key,
+                    Name = grupo.DisplayName,
                     TotalPaid = totalPaid,
                     FairShare = fairShare,
                     Balance = totalPaid - fairShare

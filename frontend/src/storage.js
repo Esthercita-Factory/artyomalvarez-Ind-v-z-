@@ -6,19 +6,31 @@ import {
   normalizeDisplayName,
 } from "./utils.js";
 
-export const STORAGE_VERSION = 2;
+export const STORAGE_VERSION = 3;
 export const STORAGE_KEY = "indivizia_events";
 export const ACTIVE_EVENT_KEY = "indivizia_active_event";
 export const MODE_KEY = "indivizia_mode";
 export const USER_NAME_KEY = "indivizia_user_name";
 
 const memoryStorage = new Map();
+let persistenceUnavailable = false;
 
 function getDefaultStorage() {
-  if (typeof window !== "undefined" && window.localStorage) {
-    return window.localStorage;
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      return window.localStorage;
+    }
+  } catch (error) {
+    persistenceUnavailable = true;
+    console.warn("No se pudo acceder a localStorage. Los cambios serán temporales.", error);
   }
+
+  persistenceUnavailable = true;
   return null;
+}
+
+export function hasStorageWarning() {
+  return persistenceUnavailable;
 }
 
 export function storageGet(key, storage = getDefaultStorage()) {
@@ -27,8 +39,10 @@ export function storageGet(key, storage = getDefaultStorage()) {
       return storage.getItem(key);
     }
   } catch (error) {
+    persistenceUnavailable = true;
     console.warn(`No se pudo leer localStorage (${key}). Usando memoria temporal.`, error);
   }
+  if (!storage) persistenceUnavailable = true;
   return memoryStorage.get(key) ?? null;
 }
 
@@ -38,16 +52,20 @@ export function storageSet(key, value, storage = getDefaultStorage()) {
   try {
     if (storage) {
       storage.setItem(key, serialized);
+      persistenceUnavailable = false;
       return true;
     }
   } catch (error) {
+    persistenceUnavailable = true;
     console.warn(`No se pudo guardar en localStorage (${key}). Usando memoria temporal.`, error);
   }
+  if (!storage) persistenceUnavailable = true;
   return false;
 }
 
 export function clearMemoryStorage() {
   memoryStorage.clear();
+  persistenceUnavailable = false;
 }
 
 export function hydrateExpense(raw) {
@@ -93,6 +111,7 @@ export function createDefaultEvent() {
     mode: "massive",
     estimatedPeople: 10,
     aliases: {},
+    paidTransfers: [],
     expenses: [],
   };
 }
@@ -125,6 +144,9 @@ function hydrateEvent(raw) {
     mode: raw.mode === "simple" ? "simple" : "massive",
     estimatedPeople,
     aliases,
+    paidTransfers: Array.isArray(raw.paidTransfers)
+      ? [...new Set(raw.paidTransfers.filter((key) => typeof key === "string" && key.length <= 512))]
+      : [],
     expenses,
   };
 }
@@ -164,7 +186,9 @@ export function saveEvents(events, activeEventId, storage = getDefaultStorage())
   };
   const savedEvents = storageSet(STORAGE_KEY, JSON.stringify(payload), storage);
   const savedActive = storageSet(ACTIVE_EVENT_KEY, activeEventId, storage);
-  return savedEvents && savedActive;
+  const saved = savedEvents && savedActive;
+  persistenceUnavailable = !saved;
+  return saved;
 }
 
 export function getActiveEventId(events, storage = getDefaultStorage()) {
