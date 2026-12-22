@@ -6,15 +6,26 @@ namespace InDivizia.Tests;
 
 public sealed class ApiFactory : WebApplicationFactory<Program>
 {
+    private readonly IReadOnlyDictionary<string, string?>? _overrides;
     private readonly string _dbPath = Path.Combine(
         Path.GetTempPath(),
         $"indivizia-test-{Guid.NewGuid():N}.db");
+
+    public ApiFactory() : this(null) { }
+
+    private ApiFactory(IReadOnlyDictionary<string, string?>? overrides)
+    {
+        _overrides = overrides;
+    }
+
+    internal static ApiFactory WithOverrides(IReadOnlyDictionary<string, string?> overrides) =>
+        new(overrides);
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.ConfigureAppConfiguration((_, config) =>
         {
-            config.AddInMemoryCollection(new Dictionary<string, string?>
+            var values = new Dictionary<string, string?>
             {
                 ["Database:Provider"] = "Sqlite",
                 ["ConnectionStrings:Default"] = $"Data Source={_dbPath}",
@@ -24,7 +35,16 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
                 ["RateLimiting:WritePermitLimit"] = "1000",
                 ["RateLimiting:ReadPermitLimit"] = "1000",
                 ["RateLimiting:WriteWindowMinutes"] = "1",
-            });
+            };
+            if (_overrides is not null)
+            {
+                foreach (var kv in _overrides)
+                {
+                    values[kv.Key] = kv.Value;
+                }
+            }
+
+            config.AddInMemoryCollection(values);
         });
     }
 

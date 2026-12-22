@@ -18,6 +18,8 @@ services:
         value: "true"
       - key: Swagger__Enabled
         value: "false"
+      - key: ForwardedHeaders__TrustPrivateNetworks
+        value: "true"
       - key: Security__EnableHttpsRedirection
         value: "false"
       - key: DOTNET_EnableWriteXorExecute

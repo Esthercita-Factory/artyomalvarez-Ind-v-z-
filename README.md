@@ -74,7 +74,10 @@ En `backend/src/InDivizia.Api/appsettings.json` (o mediante `dotnet user-secrets
 - `ConnectionStrings:Default`: cadena de conexión en runtime (en Supabase, **Session pooler** puerto `5432` para redes IPv4 o **Transaction pooler** puerto `6543`, con `SSL Mode=Require;Command Timeout=60`).
 - `ConnectionStrings:Migrations`: cadena opcional separada para migraciones/inicialización (útil para usar **Direct connection** o **Session mode** en `5432` mientras `Default` usa Transaction mode en `6543`).
 - `Cors:Origins`: lista de orígenes permitidos para CORS (en `appsettings.Development.json` incluye `http://localhost:5173`; en producción viene vacío por defecto).
-- `RateLimiting:WritePermitLimit`: máximo de solicitudes por ventana por IP en endpoints de escritura (por defecto `100`).
+- `RateLimiting:CreatePermitLimit`, `WritePermitLimit` y `ReadPermitLimit`: máximo de solicitudes por ventana por IP en creación, escritura y lectura (por defecto `15`, `60` y `120`, respectivamente).
+- `RateLimiting:WriteWindowMinutes`: duración de la ventana para los límites anteriores (por defecto `1` minuto).
+- `ForwardedHeaders:KnownProxies`: lista opcional de IPs exactas de proxies de confianza. Solo se aceptan sus cabeceras `X-Forwarded-For`/`X-Forwarded-Proto`; el límite de proxies es uno (`ForwardLimit = 1`).
+- `ForwardedHeaders:TrustPrivateNetworks`: `false` por defecto. Cuando es `true` (como en `render.yaml`), confía además en redes privadas RFC1918/ULA (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) para el balanceador interno dinámico de Render sin aceptar cabeceras desde IPs públicas arbitrarias.
 - `Security:EnableHttpsRedirection`: activa redirección HTTPS cuando está en `true` (por defecto `false`, útil detrás de reverse proxy).
 
 ### Conectar Supabase en local con `dotnet user-secrets` (sin subir contraseñas a Git)
@@ -99,6 +102,8 @@ El archivo `render.yaml` define un único servicio Docker llamado `indivizanrm`,
 5. Espera a que Render marque el servicio como healthy en `/health`. Conecta un dominio personalizado si lo deseas; si continúa en este mismo servicio, CORS sigue sin requerir cambios.
 
 La URL de Supabase de `render.yaml` coincide con la que ya estaba en `appsettings.json`. Si el proyecto de producción cambia, edita `Supabase__Url` en Render para que coincida con ese proyecto.
+
+En `render.yaml` se habilita `ForwardedHeaders__TrustPrivateNetworks=true` con `ForwardLimit = 1` para leer el salto más reciente agregado por el balanceador interno de Render sin confiar en `X-Forwarded-For` desde IPs públicas ni en saltos anteriores falsificados. Si despliegas detrás de otro proveedor con IP fija, deja `TrustPrivateNetworks=false` y configura `ForwardedHeaders__KnownProxies__0`.
 
 ### Docker con SQLite persistente
 

@@ -196,9 +196,19 @@ public class EventsEndpointTests : IClassFixture<ApiFactory>
         var created = await createResp.Content.ReadFromJsonAsync<CreateEventResponse>(JsonOptions);
         Assert.NotNull(created);
 
-        using var nullAliasRequest = new HttpRequestMessage(
+        using var validAliasRequest = new HttpRequestMessage(
             HttpMethod.Patch,
             $"/api/v1/events/{created!.Id}")
+        {
+            Content = JsonContent.Create(new UpdateEventRequest(
+                Aliases: [new AliasDto("Ana", "@cuenta-anterior")]))
+        };
+        validAliasRequest.Headers.Add("X-Event-Token", created.EditToken);
+        Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(validAliasRequest)).StatusCode);
+
+        using var nullAliasRequest = new HttpRequestMessage(
+            HttpMethod.Patch,
+            $"/api/v1/events/{created.Id}")
         {
             Content = JsonContent.Create(new { aliases = new object?[] { null } })
         };
@@ -231,6 +241,14 @@ public class EventsEndpointTests : IClassFixture<ApiFactory>
         var oversizedAliasResponse = await _client.SendAsync(oversizedAliasRequest);
         Assert.Equal(HttpStatusCode.BadRequest, oversizedAliasResponse.StatusCode);
         Assert.Equal(ErrorCodes.TooManyAliases, await ReadProblemCodeAsync(oversizedAliasResponse));
+
+        using var getRequest = new HttpRequestMessage(
+            HttpMethod.Get,
+            $"/api/v1/events/{created.Id}");
+        getRequest.Headers.Add("X-Event-Token", created.ReadToken);
+        var getResponse = await _client.SendAsync(getRequest);
+        var eventResponse = await getResponse.Content.ReadFromJsonAsync<EventResponse>(JsonOptions);
+        Assert.Equal("@cuenta-anterior", Assert.Single(eventResponse!.Aliases).Alias);
     }
 
     private static async Task<string?> ReadProblemCodeAsync(HttpResponseMessage response)

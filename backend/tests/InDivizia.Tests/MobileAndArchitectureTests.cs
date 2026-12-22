@@ -7,6 +7,9 @@ using InDivizia.Application.Common;
 using InDivizia.Application.Interfaces;
 using InDivizia.Application.Models;
 using InDivizia.Domain.Entities;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace InDivizia.Tests;
@@ -250,6 +253,96 @@ public class MobileAndArchitectureTests : IClassFixture<ApiFactory>
         using var newReadReq = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/events/{created.Id}");
         newReadReq.Headers.Add("X-Event-Token", rotated.ReadToken);
         Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(newReadReq)).StatusCode);
+    }
+
+    [Fact]
+    public async Task ForwardedHeaders_TrustPrivateNetworks_IsolatesClientsAndRejectsPublicSpoofing()
+    {
+        var proxyOverrides = new Dictionary<string, string?>
+        {
+            ["ForwardedHeaders:TrustPrivateNetworks"] = "true",
+            ["RateLimiting:CreatePermitLimit"] = "1",
+            ["RateLimiting:WriteWindowMinutes"] = "1",
+        };
+
+        using var basePrivateFactory = ApiFactory.WithOverrides(proxyOverrides);
+        using var trustedProxyFactory = basePrivateFactory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureServices(services =>
+            {
+                services.AddSingleton<IStartupFilter>(
+                    new FixedRemoteIpStartupFilter(IPAddress.Parse("10.0.0.5")));
+            });
+        });
+
+        using var trustedClient = trustedProxyFactory.CreateClient();
+
+        // Cliente 1 (último salto agregado por Render = 198.51.100.1) -> 201
+        using var firstReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/events")
+        {
+            Content = JsonContent.Create(new CreateEventRequest("Proxy Test 1", "Juntada", 4)),
+        };
+        firstReq.Headers.Add("X-Forwarded-For", "203.0.113.10, 198.51.100.1");
+        Assert.Equal(HttpStatusCode.Created, (await trustedClient.SendAsync(firstReq)).StatusCode);
+
+        // Mismo cliente intentando cambiar el salto izquierdo falsificado -> 429 (ForwardLimit = 1)
+        using var spoofedLeftHop = new HttpRequestMessage(HttpMethod.Post, "/api/v1/events")
+        {
+            Content = JsonContent.Create(new CreateEventRequest("Proxy Test Spoof", "Juntada", 4)),
+        };
+        spoofedLeftHop.Headers.Add("X-Forwarded-For", "203.0.113.99, 198.51.100.1");
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await trustedClient.SendAsync(spoofedLeftHop)).StatusCode);
+
+        // Cliente 2 distinto detrás del mismo proxy privado -> 201 (cuota independiente)
+        using var secondClientReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/events")
+        {
+            Content = JsonContent.Create(new CreateEventRequest("Proxy Test 2", "Juntada", 4)),
+        };
+        secondClientReq.Headers.Add("X-Forwarded-For", "198.51.100.2");
+        Assert.Equal(HttpStatusCode.Created, (await trustedClient.SendAsync(secondClientReq)).StatusCode);
+
+        // Sin confianza en IPs públicas: una IP pública no puede suplantar X-Forwarded-For
+        using var basePublicFactory = ApiFactory.WithOverrides(proxyOverrides);
+        using var untrustedOriginFactory = basePublicFactory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureServices(services =>
+            {
+                services.AddSingleton<IStartupFilter>(
+                    new FixedRemoteIpStartupFilter(IPAddress.Parse("203.0.113.50")));
+            });
+        });
+
+        using var untrustedClient = untrustedOriginFactory.CreateClient();
+        using var pub1 = new HttpRequestMessage(HttpMethod.Post, "/api/v1/events")
+        {
+            Content = JsonContent.Create(new CreateEventRequest("Public 1", "Juntada", 4)),
+        };
+        pub1.Headers.Add("X-Forwarded-For", "198.51.100.10");
+        Assert.Equal(HttpStatusCode.Created, (await untrustedClient.SendAsync(pub1)).StatusCode);
+
+        using var pub2 = new HttpRequestMessage(HttpMethod.Post, "/api/v1/events")
+        {
+            Content = JsonContent.Create(new CreateEventRequest("Public 2", "Juntada", 4)),
+        };
+        pub2.Headers.Add("X-Forwarded-For", "198.51.100.11");
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await untrustedClient.SendAsync(pub2)).StatusCode);
+    }
+
+    private sealed class FixedRemoteIpStartupFilter : IStartupFilter
+    {
+        private readonly IPAddress _ip;
+
+        public FixedRemoteIpStartupFilter(IPAddress ip) => _ip = ip;
+
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use(async (context, nextMiddleware) =>
+            {
+                context.Connection.RemoteIpAddress = _ip;
+                await nextMiddleware();
+            });
+            next(app);
+        };
     }
 
     private static async Task<string?> ReadProblemCodeAsync(HttpResponseMessage response)

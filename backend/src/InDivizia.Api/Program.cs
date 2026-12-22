@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
@@ -36,6 +37,16 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
         }
 
         options.KnownProxies.Add(address);
+    }
+
+    if (builder.Configuration.GetValue("ForwardedHeaders:TrustPrivateNetworks", false))
+    {
+        // En Render el balanceador interno usa direcciones privadas dinámicas; junto con ForwardLimit = 1
+        // solo se acepta el último salto agregado por el proxy interno confiable.
+        options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse("10.0.0.0/8"));
+        options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse("172.16.0.0/12"));
+        options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse("192.168.0.0/16"));
+        options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse("fc00::/7"));
     }
 });
 
@@ -170,56 +181,58 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 
 builder.Services.AddAuthorization();
 
-int createPermitLimit = builder.Configuration.GetValue("RateLimiting:CreatePermitLimit", 15);
-int writePermitLimit = builder.Configuration.GetValue("RateLimiting:WritePermitLimit", 60);
-int readPermitLimit = builder.Configuration.GetValue("RateLimiting:ReadPermitLimit", 120);
-int windowMinutes = builder.Configuration.GetValue("RateLimiting:WriteWindowMinutes", 1);
-
-builder.Services.AddRateLimiter(options =>
-{
-    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.OnRejected = async (context, cancellationToken) =>
+builder.Services.AddRateLimiter(_ => { });
+builder.Services.AddOptions<RateLimiterOptions>()
+    .Configure<IConfiguration>((options, config) =>
     {
-        var logger = context.HttpContext.RequestServices
-            .GetRequiredService<ILoggerFactory>()
-            .CreateLogger("InDivizia.Security.RateLimit");
-        var clientIp = context.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-        logger.LogWarning(
-            "Rate limit excedido por {ClientIp} en {Method} {Path}",
-            clientIp,
-            context.HttpContext.Request.Method,
-            context.HttpContext.Request.Path);
+        int createPermitLimit = config.GetValue("RateLimiting:CreatePermitLimit", 15);
+        int writePermitLimit = config.GetValue("RateLimiting:WritePermitLimit", 60);
+        int readPermitLimit = config.GetValue("RateLimiting:ReadPermitLimit", 120);
+        int windowMinutes = config.GetValue("RateLimiting:WriteWindowMinutes", 1);
 
-        var problem = new ProblemDetails
+        options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+        options.OnRejected = async (context, cancellationToken) =>
         {
-            Status = StatusCodes.Status429TooManyRequests,
-            Title = ReasonPhrases.GetReasonPhrase(StatusCodes.Status429TooManyRequests),
-            Detail = "Demasiadas solicitudes seguidas. Espera un momento antes de reintentar.",
-            Instance = context.HttpContext.Request.Path,
-        };
-        problem.Extensions["code"] = ErrorCodes.RateLimitExceeded;
+            var logger = context.HttpContext.RequestServices
+                .GetRequiredService<ILoggerFactory>()
+                .CreateLogger("InDivizia.Security.RateLimit");
+            var clientIp = context.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+            logger.LogWarning(
+                "Rate limit excedido por {ClientIp} en {Method} {Path}",
+                clientIp,
+                context.HttpContext.Request.Method,
+                context.HttpContext.Request.Path);
 
-        context.HttpContext.Response.ContentType = "application/problem+json";
-        await context.HttpContext.Response.WriteAsJsonAsync(problem, cancellationToken);
-    };
-
-    Func<HttpContext, int, RateLimitPartition<string>> buildFixedPartition = (httpContext, limit) =>
-    {
-        string ip = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-        return RateLimitPartition.GetFixedWindowLimiter(
-            partitionKey: ip,
-            factory: _ => new FixedWindowRateLimiterOptions
+            var problem = new ProblemDetails
             {
-                PermitLimit = Math.Max(1, limit),
-                Window = TimeSpan.FromMinutes(Math.Max(1, windowMinutes)),
-                QueueLimit = 0,
-            });
-    };
+                Status = StatusCodes.Status429TooManyRequests,
+                Title = ReasonPhrases.GetReasonPhrase(StatusCodes.Status429TooManyRequests),
+                Detail = "Demasiadas solicitudes seguidas. Espera un momento antes de reintentar.",
+                Instance = context.HttpContext.Request.Path,
+            };
+            problem.Extensions["code"] = ErrorCodes.RateLimitExceeded;
 
-    options.AddPolicy("create", httpContext => buildFixedPartition(httpContext, createPermitLimit));
-    options.AddPolicy("write", httpContext => buildFixedPartition(httpContext, writePermitLimit));
-    options.AddPolicy("read", httpContext => buildFixedPartition(httpContext, readPermitLimit));
-});
+            context.HttpContext.Response.ContentType = "application/problem+json";
+            await context.HttpContext.Response.WriteAsJsonAsync(problem, cancellationToken);
+        };
+
+        Func<HttpContext, int, RateLimitPartition<string>> buildFixedPartition = (httpContext, limit) =>
+        {
+            string ip = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+            return RateLimitPartition.GetFixedWindowLimiter(
+                partitionKey: ip,
+                factory: _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = Math.Max(1, limit),
+                    Window = TimeSpan.FromMinutes(Math.Max(1, windowMinutes)),
+                    QueueLimit = 0,
+                });
+        };
+
+        options.AddPolicy("create", httpContext => buildFixedPartition(httpContext, createPermitLimit));
+        options.AddPolicy("write", httpContext => buildFixedPartition(httpContext, writePermitLimit));
+        options.AddPolicy("read", httpContext => buildFixedPartition(httpContext, readPermitLimit));
+    });
 
 builder.Services.AddHealthChecks()
     .AddCheck<DatabaseHealthCheck>("database");
