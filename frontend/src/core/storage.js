@@ -1,10 +1,10 @@
+import { VALID_CATEGORIES } from "./format.js";
+import { generateId } from "./id.js";
 import {
-  VALID_CATEGORIES,
   canonicalName,
-  generateId,
   normalizeAutoGuestLabel,
   normalizeDisplayName,
-} from "./utils.js";
+} from "./names.js";
 
 export const STORAGE_VERSION = 3;
 export const STORAGE_KEY = "indivizia_events";

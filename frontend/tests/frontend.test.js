@@ -1,24 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { calculateSplit, extractApiError, toExpensePayload } from "../src/api.js";
-import {
-  addNonBuyerNames,
-  applyRenameAutoGuest,
-  buildAutoGuests,
-  computeCategoryBreakdown,
-  computeDashboardMetrics,
-  computeStatsSummary,
-  computeTopPayers,
-  computeVacaCardData,
-  getAlias,
-  getCategoryExpenses,
-  getPendingAutoGuestLabel,
-  getRecentActivity,
-  isPendingAutoGuest,
-  nextAutoGuestNumber,
-  setAlias,
-} from "../src/state.js";
+import { calculateSplit, extractApiError, toExpensePayload } from "../src/core/api.js";
+import { formatRelativeDate, minMax, transferKey } from "../src/core/format.js";
+import { generateId } from "../src/core/id.js";
+import { canonicalName } from "../src/core/names.js";
 import {
   STORAGE_KEY,
   STORAGE_VERSION,
@@ -30,14 +16,36 @@ import {
   saveEvents,
   serializeBackup,
   setUserName,
-} from "../src/storage.js";
+} from "../src/core/storage.js";
 import {
-  canonicalName,
-  formatRelativeDate,
-  generateId,
-  minMax,
-  transferKey,
-} from "../src/utils.js";
+  createStore,
+  loadInitialStoreState,
+  persistStoreState,
+} from "../src/core/store.js";
+import { getAlias, setAlias } from "../src/domain/aliases.js";
+import {
+  addNonBuyerNames,
+  applyRenameAutoGuest,
+  buildAutoGuests,
+  getPendingAutoGuestLabel,
+  isPendingAutoGuest,
+  nextAutoGuestNumber,
+} from "../src/domain/guests.js";
+import {
+  computeCategoryBreakdown,
+  computeDashboardMetrics,
+  computeStatsSummary,
+  computeTopPayers,
+  computeVacaCardData,
+  getCategoryExpenses,
+  getRecentActivity,
+} from "../src/domain/selectors.js";
+import { applyImportedBackup } from "../src/features/backup/backup.controller.js";
+import {
+  buildWhatsappShareText,
+  initSettlement,
+  sanitizePaidTransfers,
+} from "../src/features/settlement/settlement.controller.js";
 
 function createMemoryWebStorage() {
   const data = new Map();
@@ -474,5 +482,155 @@ describe("dashboard selectors and profile", () => {
     const insumos = getCategoryExpenses(events, "Insumos", 5);
     assert.equal(insumos.length, 2);
     assert.equal(insumos[0].description, "Carbón");
+  });
+});
+
+describe("core store", () => {
+  it("notifies subscribers on setState, resolves active event, and persists", () => {
+    clearMemoryStorage();
+    const webStorage = createMemoryWebStorage();
+    const initial = loadInitialStoreState({ storage: webStorage });
+    const store = createStore(initial);
+
+    let notifications = 0;
+    const unsubscribe = store.subscribe(() => {
+      notifications += 1;
+    });
+
+    const newExpense = {
+      paidBy: "Lucía",
+      description: "Hielo",
+      category: "Insumos",
+      amount: 15,
+    };
+    store.setState({ expenses: [newExpense], hasPendingChanges: true });
+    assert.equal(notifications, 1);
+    assert.equal(store.getActiveEvent().id, store.getState().activeEventId);
+
+    const saved = persistStoreState(store, { storage: webStorage });
+    assert.equal(saved, true);
+    const reloaded = loadEvents(webStorage);
+    assert.equal(reloaded[0].expenses.length, 1);
+    assert.equal(reloaded[0].expenses[0].paidBy, "Lucía");
+
+    unsubscribe();
+    store.setState({ hasPendingChanges: false });
+    assert.equal(notifications, 1);
+  });
+});
+
+describe("backup feature", () => {
+  it("does not overwrite store if user cancels import and applies when confirmed", () => {
+    const store = createStore({
+      events: [{ id: "old", name: "Original", type: "Asado", expenses: [] }],
+      activeEventId: "old",
+      expenses: [],
+      paidTransfers: new Set(["old"]),
+    });
+
+    const rawBackup = serializeBackup(
+      [
+        {
+          id: "new-1",
+          name: "Viaje al mar",
+          type: "Viaje",
+          estimatedPeople: 4,
+          aliases: {},
+          paidTransfers: ["ana->beto:20.00"],
+          expenses: [{ paidBy: "Ana", description: "Peaje", category: "Pasajes", amount: 40 }],
+        },
+      ],
+      "new-1",
+    );
+
+    const cancelled = applyImportedBackup(store, rawBackup, { confirmFn: () => false });
+    assert.equal(cancelled.applied, false);
+    assert.equal(cancelled.cancelled, true);
+    assert.equal(store.getState().activeEventId, "old");
+
+    const applied = applyImportedBackup(store, rawBackup, { confirmFn: () => true });
+    assert.equal(applied.applied, true);
+    assert.equal(applied.count, 1);
+    assert.equal(store.getState().activeEventId, "new-1");
+    assert.equal(store.getState().expenses.length, 1);
+    assert.equal(store.getState().paidTransfers.has("ana->beto:20.00"), true);
+  });
+});
+
+describe("settlement feature", () => {
+  it("builds WhatsApp share text including recipient aliases and sanitizes paid keys", () => {
+    const result = {
+      total: 100,
+      people: [
+        { name: "Ana", totalPaid: 100, fairShare: 50, balance: 50 },
+        { name: "Beto", totalPaid: 0, fairShare: 50, balance: -50 },
+      ],
+      transfers: [{ from: "Beto", to: "Ana", amount: 50 }],
+    };
+    const eventData = { aliases: { ana: "3001234567" } };
+
+    const text = buildWhatsappShareText({ result, eventData });
+    assert.match(text, /\*Resumen InDivizia\*/);
+    assert.match(text, /Beto le transfiere \$\s+50,00 a Ana \(llave\/cuenta: 3001234567\)/);
+
+    const validKey = transferKey(result.transfers[0]);
+    const sanitized = sanitizePaidTransfers(result, [validKey, "stale->key:10.00"]);
+    assert.deepEqual([...sanitized], [validKey]);
+  });
+
+  it("preserves paidTransfers when clearQuotas confirmation is cancelled and clears on confirm", () => {
+    const elements = new Map(
+      [
+        "#resultados",
+        "#balancesList",
+        "#transfersList",
+        "#transfersProgress",
+        "#totalGastado",
+        "#cantidadPersonas",
+        "#cuotaJusta",
+        "#cantidadPagos",
+        "#checkFinal",
+        "#balancesHint",
+      ].map((id) => [
+        id,
+        {
+          hidden: false,
+          textContent: "",
+          replaceChildren() {},
+          addEventListener() {},
+        },
+      ]),
+    );
+    const key = "beto->ana:50.00";
+    const eventObj = { id: "e1", expenses: [], paidTransfers: [key] };
+    const store = createStore({
+      events: [eventObj],
+      activeEventId: "e1",
+      expenses: [],
+      resultadoActual: { total: 100, people: [], transfers: [] },
+      paidTransfers: new Set([key]),
+      hasPendingChanges: false,
+    });
+    const messages = [];
+    let confirmResponse = false;
+    const settlement = initSettlement({
+      $: (sel) => elements.get(sel) || null,
+      store,
+      toast: { showToast: (msg) => messages.push(msg) },
+      saveState: () => true,
+      confirmFn: () => confirmResponse,
+      onRenameGuest: () => {},
+    });
+
+    settlement.clearQuotas({ confirm: true });
+    assert.equal(store.getState().paidTransfers.has(key), true);
+    assert.ok(store.getState().resultadoActual);
+
+    confirmResponse = true;
+    settlement.clearQuotas({ confirm: true });
+    assert.equal(store.getState().paidTransfers.size, 0);
+    assert.equal(store.getState().resultadoActual, null);
+    assert.equal(elements.get("#resultados").hidden, true);
+    assert.match(messages[0], /Cuotas limpiadas/);
   });
 });

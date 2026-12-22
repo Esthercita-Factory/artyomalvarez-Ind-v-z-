@@ -1,5 +1,6 @@
+import { formatMoney, formatRelativeDate, iconosCategoria } from "../core/format.js";
+import { initials } from "../core/names.js";
 import { createIcon } from "./icons.js";
-import { formatMoney, formatRelativeDate, iconosCategoria, initials } from "./utils.js";
 
 export const CATEGORY_TONES = {
   Insumos: "brand",
@@ -157,7 +158,7 @@ export function createTopPayerRow(payer) {
     createElement("strong", "category-stat-value", formatMoney(payer.total)),
   );
   const track = createElement("div", "category-progress-track");
-  const fill = createElement("div", "vaca-progress-fill tone-mint");
+  const fill = createElement("div", `vaca-progress-fill tone-mint`);
   fill.style.width = `${payer.percent}%`;
   track.append(fill);
   body.append(top, track);

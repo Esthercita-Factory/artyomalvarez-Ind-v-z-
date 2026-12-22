@@ -1,125 +1,46 @@
-import { calculateSplit } from "./api.js";
+import { copyText } from "./core/clipboard.js";
+import { formatMoney } from "./core/format.js";
+import { generateId } from "./core/id.js";
+import { canonicalName, normalizeDisplayName } from "./core/names.js";
+import { hasStorageWarning, setStoredMode, setUserName } from "./core/storage.js";
+import { createStore, loadInitialStoreState, persistStoreState } from "./core/store.js";
+import { createToastController, prefersReducedMotion } from "./core/toast.js";
+import { getAlias, setAlias } from "./domain/aliases.js";
+import { addNonBuyerNames, applyRenameAutoGuest, buildAutoGuests } from "./domain/guests.js";
+import { computeCategoryBreakdown, computeStatsSummary, computeTopPayers } from "./domain/selectors.js";
+import { initBackup } from "./features/backup/backup.controller.js";
+import { initSettlement } from "./features/settlement/settlement.controller.js";
+import { renderCalcPreview } from "./features/settlement/settlement.view.js";
 import {
   renderActivityView,
-  renderCalcPreview,
   renderDashboard,
   renderEvents,
   renderExpenses,
-  renderResults,
   renderStatsView,
   renderSummary,
   renderVacaSwitcher,
   updateProfilePreview,
 } from "./render.js";
-import {
-  addNonBuyerNames,
-  applyRenameAutoGuest,
-  buildAutoGuests,
-  computeCategoryBreakdown,
-  computeStatsSummary,
-  computeTopPayers,
-  getAlias,
-  setAlias,
-} from "./state.js";
-import {
-  getActiveEventId,
-  hasStorageWarning,
-  getMode,
-  getUserName,
-  loadEvents,
-  parseBackup,
-  saveEvents,
-  serializeBackup,
-  setStoredMode,
-  setUserName,
-} from "./storage.js";
-import {
-  canonicalName,
-  copyText,
-  formatMoney,
-  generateId,
-  minMax,
-  normalizeDisplayName,
-  transferKey,
-} from "./utils.js";
 
 const $ = (selector) => document.querySelector(selector);
 
-let categoriaSeleccionada = "Insumos";
-let tipoEventoSeleccionado = "Asado";
-let resultadoActual = null;
-let editingExpenseIndex = null;
-let nameFilter = "";
-let filterPanelOpen = false;
-let activityQuery = "";
-let activeView = "inicio";
-let statsScope = "all";
-let selectedStatsCategory = "";
-let statsVacasSort = "default";
-let hasPendingChanges = false;
-let paidTransfers = new Set();
-let toastActionCallback = null;
-let userName = getUserName();
-let events = loadEvents();
-let activeEventId = getActiveEventId(events);
-let currentMode = activeEvent().mode || getMode();
-let expenses = activeEvent().expenses;
-paidTransfers = new Set(activeEvent().paidTransfers ?? []);
-let storageWarningShown = false;
+const store = createStore(loadInitialStoreState());
+const toast = createToastController($);
+const showToast = (message, options) => toast.showToast(message, options);
 
 function activeEvent() {
-  return events.find((event) => event.id === activeEventId) ?? events[0];
+  return store.getActiveEvent();
 }
 
 function saveState() {
-  activeEvent().expenses = expenses;
-  activeEvent().mode = currentMode;
-  activeEvent().paidTransfers = [...paidTransfers];
-  const saved = saveEvents(events, activeEventId);
-  if (!saved) {
-    showStorageWarning();
-  } else {
-    storageWarningShown = false;
-  }
-  return saved;
-}
-
-function prefersReducedMotion() {
-  return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
-}
-
-function showToast(message, { actionLabel = "", onAction = null, duration = 3400 } = {}) {
-  const toast = $("#toast");
-  const textEl = $("#toastText");
-  const actionBtn = $("#toastAction");
-  if (textEl) {
-    textEl.textContent = message;
-  } else {
-    toast.textContent = message;
-  }
-  toastActionCallback = typeof onAction === "function" ? onAction : null;
-  if (actionBtn) {
-    actionBtn.hidden = !toastActionCallback || !actionLabel;
-    actionBtn.textContent = actionLabel || "Deshacer";
-  }
-  toast.classList.add("visible");
-  window.clearTimeout(showToast.timeout);
-  showToast.timeout = window.setTimeout(() => {
-    toast.classList.remove("visible");
-    toastActionCallback = null;
-    if (actionBtn) actionBtn.hidden = true;
-  }, duration);
-}
-
-function showStorageWarning() {
-  if (storageWarningShown) return;
-  showToast("No se pudo guardar en este navegador. Exporta un respaldo para no perder los cambios.", {
-    duration: 7000,
+  return persistStoreState(store, {
+    onStorageWarning: () => toast.showStorageWarning(),
+    onStorageOk: () => toast.resetStorageWarning(),
   });
-  storageWarningShown = true;
 }
 
 function syncCategoryPills() {
+  const { categoriaSeleccionada } = store.getState();
   document.querySelectorAll("#categoryPills .pill").forEach((pill) => {
     const active = pill.dataset.value === categoriaSeleccionada;
     pill.classList.toggle("active", active);
@@ -128,6 +49,7 @@ function syncCategoryPills() {
 }
 
 function syncEventTypePills() {
+  const { tipoEventoSeleccionado } = store.getState();
   document.querySelectorAll("#eventTypePills .event-type").forEach((button) => {
     const active = button.dataset.type === tipoEventoSeleccionado;
     button.classList.toggle("active", active);
@@ -135,36 +57,12 @@ function syncEventTypePills() {
   });
 }
 
-function setMode(mode, { persist = true } = {}) {
-  currentMode = mode === "simple" ? "simple" : "massive";
-  if (persist) {
-    activeEvent().mode = currentMode;
-    setStoredMode(currentMode);
-    saveState();
-  }
-  document.body.dataset.mode = currentMode;
-
-  const simpleMode = currentMode === "simple";
-  $("#btnModoSimple").classList.toggle("active", simpleMode);
-  $("#btnModoSimple").setAttribute("aria-pressed", String(simpleMode));
-  $("#btnModoMasivo").classList.toggle("active", !simpleMode);
-  $("#btnModoMasivo").setAttribute("aria-pressed", String(!simpleMode));
-  $("#batchSection").hidden = simpleMode;
-  $("#modeLabel").textContent = simpleMode ? "Modo Simple" : "Modo Vaca Masiva";
-  $("#modeDescription").textContent = simpleMode
-    ? "División rápida de gastos cotidianos. Agrega con monto $0 a quien no haya pagado."
-    : "La vaca masiva es ideal para grupos donde muchos consumen y pocos pagan.";
-
-  syncMobileHeader();
-  redrawDashboard();
-  redrawStats();
-}
-
 function syncMobileHeader() {
   const topbar = $(".mobile-topbar");
   const subbar = $("#mobileSubbar");
   if (!topbar || !subbar) return;
 
+  const { activeView, currentMode } = store.getState();
   if (activeView === "inicio") {
     topbar.hidden = false;
     subbar.hidden = true;
@@ -180,7 +78,9 @@ function syncMobileHeader() {
 
   if (activeView === "vacas") {
     if (titleEl) titleEl.textContent = "Mis vacas";
-    if (subtitleEl) subtitleEl.textContent = currentMode === "simple" ? "Modo Simple" : "Modo Vaca Masiva";
+    if (subtitleEl) {
+      subtitleEl.textContent = currentMode === "simple" ? "Modo Simple" : "Modo Vaca Masiva";
+    }
     if (switchBtn) switchBtn.hidden = false;
   } else if (activeView === "actividad") {
     if (titleEl) titleEl.textContent = "Actividad";
@@ -193,51 +93,21 @@ function syncMobileHeader() {
   }
 }
 
-function setActiveView(viewName, { scroll = true } = {}) {
-  const validViews = new Set(["inicio", "vacas", "actividad", "estadisticas"]);
-  activeView = validViews.has(viewName) ? viewName : "inicio";
-
-  document.querySelectorAll("[data-view-panel]").forEach((panel) => {
-    panel.hidden = panel.dataset.viewPanel !== activeView;
-  });
-
-  document.querySelectorAll(".sidebar-link, .mobile-bottom-nav .navtab").forEach((btn) => {
-    const isActive = btn.dataset.view === activeView;
-    btn.classList.toggle("active", isActive);
-    if (isActive) {
-      btn.setAttribute("aria-current", "page");
-    } else {
-      btn.removeAttribute("aria-current");
-    }
-  });
-
-  syncMobileHeader();
-
-  if (activeView === "inicio") redrawDashboard();
-  if (activeView === "vacas") redrawExpenses();
-  if (activeView === "actividad") redrawActivity();
-  if (activeView === "estadisticas") redrawStats();
-
-  if (scroll) {
-    window.scrollTo({
-      top: 0,
-      behavior: prefersReducedMotion() ? "auto" : "smooth",
-    });
-  }
-}
-
-function resetNameFilter() {
-  nameFilter = "";
-  filterPanelOpen = false;
-  const input = $("#inputFiltroNombre");
-  if (input) input.value = "";
-}
-
 function redrawDashboard() {
+  const { events, activeEventId, userName } = store.getState();
   renderDashboard({ $, events, activeEventId, userName });
 }
 
 function redrawExpenses() {
+  const {
+    events,
+    activeEventId,
+    expenses,
+    nameFilter,
+    filterPanelOpen,
+    editingExpenseIndex,
+    hasPendingChanges,
+  } = store.getState();
   renderVacaSwitcher({ $, events, activeEventId });
   renderExpenses({
     $,
@@ -251,25 +121,37 @@ function redrawExpenses() {
 }
 
 function redrawActivity() {
+  const { events, activityQuery } = store.getState();
   renderActivityView({ $, events, query: activityQuery });
 }
 
 function redrawStats() {
-  if (statsScope !== "all" && !events.some((e) => e.id === statsScope)) {
-    statsScope = "all";
+  const {
+    events,
+    activeEventId,
+    userName,
+    statsScope,
+    selectedStatsCategory,
+    statsVacasSort,
+  } = store.getState();
+  let effectiveScope = statsScope;
+  if (effectiveScope !== "all" && !events.some((e) => e.id === effectiveScope)) {
+    effectiveScope = "all";
+    store.setState({ statsScope: "all" });
   }
   renderStatsView({
     $,
     events,
     activeEventId,
     userName,
-    statsScope,
+    statsScope: effectiveScope,
     selectedCategory: selectedStatsCategory,
     vacasSort: statsVacasSort,
   });
 }
 
 function redrawEvents() {
+  const { events, activeEventId } = store.getState();
   renderEvents({ $, events, activeEventId });
 }
 
@@ -280,75 +162,176 @@ function redrawAll() {
   redrawStats();
 }
 
-function redrawResults({ scroll = true } = {}) {
-  if (!resultadoActual) return;
-  renderResults({
-    $,
-    eventData: activeEvent(),
-    expenses,
-    result: resultadoActual,
-    paidTransfers,
-    scroll,
+function setMode(mode, { persist = true } = {}) {
+  const nextMode = mode === "simple" ? "simple" : "massive";
+  store.setState({ currentMode: nextMode });
+  if (persist) {
+    const eventData = activeEvent();
+    if (eventData) eventData.mode = nextMode;
+    setStoredMode(nextMode);
+    saveState();
+  }
+  document.body.dataset.mode = nextMode;
+
+  const simpleMode = nextMode === "simple";
+  $("#btnModoSimple").classList.toggle("active", simpleMode);
+  $("#btnModoSimple").setAttribute("aria-pressed", String(simpleMode));
+  $("#btnModoMasivo").classList.toggle("active", !simpleMode);
+  $("#btnModoMasivo").setAttribute("aria-pressed", String(!simpleMode));
+  $("#batchSection").hidden = simpleMode;
+  $("#modeLabel").textContent = simpleMode ? "Modo Simple" : "Modo Vaca Masiva";
+  $("#modeDescription").textContent = simpleMode
+    ? "División rápida de gastos cotidianos. Agrega con monto $0 a quien no haya pagado."
+    : "La vaca masiva es ideal para grupos donde muchos consumen y pocos pagan.";
+
+  syncMobileHeader();
+  redrawDashboard();
+  redrawStats();
+}
+
+function setActiveView(viewName, { scroll = true } = {}) {
+  const validViews = new Set(["inicio", "vacas", "actividad", "estadisticas"]);
+  const nextView = validViews.has(viewName) ? viewName : "inicio";
+  store.setState({ activeView: nextView });
+
+  document.querySelectorAll("[data-view-panel]").forEach((panel) => {
+    panel.hidden = panel.dataset.viewPanel !== nextView;
+  });
+
+  document.querySelectorAll(".sidebar-link, .mobile-bottom-nav .navtab").forEach((btn) => {
+    const isActive = btn.dataset.view === nextView;
+    btn.classList.toggle("active", isActive);
+    if (isActive) {
+      btn.setAttribute("aria-current", "page");
+    } else {
+      btn.removeAttribute("aria-current");
+    }
+  });
+
+  syncMobileHeader();
+
+  if (nextView === "inicio") redrawDashboard();
+  if (nextView === "vacas") redrawExpenses();
+  if (nextView === "actividad") redrawActivity();
+  if (nextView === "estadisticas") redrawStats();
+
+  if (scroll) {
+    window.scrollTo({
+      top: 0,
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+    });
+  }
+}
+
+function resetNameFilter() {
+  store.setState({ nameFilter: "", filterPanelOpen: false });
+  const input = $("#inputFiltroNombre");
+  if (input) input.value = "";
+}
+
+function startExpenseEditing(index) {
+  const { expenses } = store.getState();
+  const expense = expenses[index];
+  if (!expense) return;
+
+  store.setState({
+    editingExpenseIndex: index,
+    categoriaSeleccionada: expense.category,
+  });
+  $("#inputPaidBy").value = expense.paidBy;
+  $("#inputDescription").value = expense.description;
+  $("#inputAmount").value = expense.amount;
+  $("#inputAlias").value = getAlias(activeEvent(), expense.paidBy);
+  syncCategoryPills();
+  $("#btnAgregarGastoTexto").textContent = "Guardar cambios";
+  $("#btnCancelarEdicion").hidden = false;
+  redrawExpenses();
+  $("#expenseForm").scrollIntoView({
+    behavior: prefersReducedMotion() ? "auto" : "smooth",
+    block: "center",
   });
 }
 
-function clearQuotas({
-  confirm = true,
-  silent = false,
-  markPending = false,
-  clearPaidTransfers = true,
-} = {}) {
-  const hadResults = Boolean(resultadoActual) || !$("#resultados").hidden;
-  if (hadResults && confirm && !window.confirm("¿Deseas limpiar las cuotas y transferencias?")) return;
+function finishExpenseEditing() {
+  store.setState({ editingExpenseIndex: null });
+  $("#btnAgregarGastoTexto").textContent = "Agregar gasto";
+  $("#btnCancelarEdicion").hidden = true;
+}
 
-  if (clearPaidTransfers) {
-    paidTransfers = new Set();
-    activeEvent().paidTransfers = [];
-    saveState();
-  }
+let settlement;
 
-  if (!hadResults) {
-    if (!silent) showToast("No hay cuotas calculadas para limpiar.");
+function handleRenameAutoGuest(oldName, rawNewName) {
+  const state = store.getState();
+  const eventData = activeEvent();
+  const outcome = applyRenameAutoGuest(eventData, state.resultadoActual, oldName, rawNewName);
+  if (!outcome.ok) {
+    showToast(outcome.error);
     return;
   }
 
-  resultadoActual = null;
-  hasPendingChanges = markPending && hadResults;
-  $("#resultados").hidden = true;
-  $("#balancesList").replaceChildren();
-  $("#transfersList").replaceChildren();
-  const progressEl = $("#transfersProgress");
-  if (progressEl) {
-    progressEl.hidden = true;
-    progressEl.textContent = "";
+  const nextExpenses = [...eventData.expenses];
+  eventData.expenses = nextExpenses;
+  eventData.paidTransfers = [];
+  store.setState({
+    expenses: nextExpenses,
+    paidTransfers: new Set(),
+  });
+  saveState();
+  redrawAll();
+  if (store.getState().resultadoActual) {
+    settlement.redrawResults({ scroll: false });
   }
-  $("#totalGastado").textContent = "$ 0,00";
-  $("#cantidadPersonas").textContent = "0";
-  $("#cuotaJusta").textContent = "$ 0,00";
-  $("#cantidadPagos").textContent = "0 pagos";
-  $("#checkFinal").textContent = "";
-  const hint = $("#balancesHint");
-  if (hint) {
-    hint.hidden = true;
-    hint.textContent = "";
-  }
-
-  if (!silent) showToast("Cuotas limpiadas. Los gastos siguen cargados.");
+  showToast(`${outcome.autoGuest || "Invitado"} identificado como “${outcome.nextName}”.`);
 }
 
-function invalidateResults({ markPending = true, clearPaidTransfers = true } = {}) {
-  clearQuotas({ confirm: false, silent: true, markPending, clearPaidTransfers });
-}
+settlement = initSettlement({
+  $,
+  store,
+  toast,
+  saveState,
+  onRenameGuest: handleRenameAutoGuest,
+});
+
+initBackup({
+  $,
+  store,
+  toast,
+  saveState,
+  invalidateResults: settlement.invalidateResults,
+  onAfterImport: (importedActive) => {
+    $("#expenseForm").reset();
+    finishExpenseEditing();
+    resetNameFilter();
+    setMode(importedActive.mode || "massive", { persist: false });
+    redrawEvents();
+    redrawAll();
+  },
+});
+
+store.subscribe((next, prev) => {
+  if (next.expenses !== prev.expenses || next.hasPendingChanges !== prev.hasPendingChanges) {
+    renderCalcPreview({
+      $,
+      expenses: next.expenses,
+      hasPendingChanges: next.hasPendingChanges,
+    });
+  }
+});
 
 function selectEventById(eventId, { switchToWorkspace = true, closeDialog = false } = {}) {
+  const { events } = store.getState();
   const target = events.find((item) => item.id === eventId);
   if (!target) return;
 
-  activeEventId = target.id;
-  expenses = target.expenses;
-  invalidateResults({ markPending: false, clearPaidTransfers: false });
-  paidTransfers = new Set(target.paidTransfers ?? []);
-  hasPendingChanges = false;
+  store.setState({
+    activeEventId: target.id,
+    expenses: target.expenses,
+  });
+  settlement.invalidateResults({ markPending: false, clearPaidTransfers: false });
+  store.setState({
+    paidTransfers: new Set(target.paidTransfers ?? []),
+    hasPendingChanges: false,
+  });
   $("#expenseForm").reset();
   finishExpenseEditing();
   resetNameFilter();
@@ -365,48 +348,8 @@ function selectEventById(eventId, { switchToWorkspace = true, closeDialog = fals
   }
 }
 
-function startExpenseEditing(index) {
-  const expense = expenses[index];
-  if (!expense) return;
-
-  editingExpenseIndex = index;
-  $("#inputPaidBy").value = expense.paidBy;
-  $("#inputDescription").value = expense.description;
-  $("#inputAmount").value = expense.amount;
-  $("#inputAlias").value = getAlias(activeEvent(), expense.paidBy);
-  categoriaSeleccionada = expense.category;
-  syncCategoryPills();
-  $("#btnAgregarGastoTexto").textContent = "Guardar cambios";
-  $("#btnCancelarEdicion").hidden = false;
-  redrawExpenses();
-  $("#expenseForm").scrollIntoView({
-    behavior: prefersReducedMotion() ? "auto" : "smooth",
-    block: "center",
-  });
-}
-
-function finishExpenseEditing() {
-  editingExpenseIndex = null;
-  $("#btnAgregarGastoTexto").textContent = "Agregar gasto";
-  $("#btnCancelarEdicion").hidden = true;
-}
-
-function handleRenameAutoGuest(oldName, rawNewName) {
-  const outcome = applyRenameAutoGuest(activeEvent(), resultadoActual, oldName, rawNewName);
-  if (!outcome.ok) {
-    showToast(outcome.error);
-    return;
-  }
-
-  paidTransfers = new Set();
-  activeEvent().paidTransfers = [];
-  saveState();
-  redrawAll();
-  if (resultadoActual) redrawResults({ scroll: false });
-  showToast(`${outcome.autoGuest || "Invitado"} identificado como “${outcome.nextName}”.`);
-}
-
 function clearExpenses() {
+  const { expenses } = store.getState();
   if (expenses.length === 0) {
     showToast("No hay gastos cargados para limpiar.");
     return;
@@ -414,9 +357,10 @@ function clearExpenses() {
 
   if (!window.confirm("¿Seguro que deseas borrar todos los gastos del evento actual?")) return;
 
-  expenses = [];
-  activeEvent().expenses = expenses;
-  invalidateResults();
+  const eventData = activeEvent();
+  if (eventData) eventData.expenses = [];
+  store.setState({ expenses: [] });
+  settlement.invalidateResults();
   $("#expenseForm").reset();
   finishExpenseEditing();
   resetNameFilter();
@@ -437,26 +381,6 @@ function openGuideDialog() {
   $("#guideDialog")?.showModal();
 }
 
-function exportBackupFile() {
-  try {
-    const json = serializeBackup(events, activeEventId);
-    const blob = new Blob([json], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const dateStamp = new Date().toISOString().slice(0, 10);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `indivizia-backup-${dateStamp}.json`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    showToast("Respaldo JSON descargado.");
-  } catch (error) {
-    console.error(error);
-    showToast("No se pudo exportar el respaldo.");
-  }
-}
-
 // Navegación principal (sidebar + barra inferior móvil + sub-header móvil)
 document.querySelectorAll(".sidebar-link, .mobile-bottom-nav .navtab").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -466,15 +390,6 @@ document.querySelectorAll(".sidebar-link, .mobile-bottom-nav .navtab").forEach((
 
 $("#btnMobileBack")?.addEventListener("click", () => setActiveView("inicio"));
 $("#btnMobileSwitchVaca")?.addEventListener("click", () => openEventDialog());
-
-$("#toastAction")?.addEventListener("click", () => {
-  const cb = toastActionCallback;
-  toastActionCallback = null;
-  window.clearTimeout(showToast.timeout);
-  $("#toast").classList.remove("visible");
-  $("#toastAction").hidden = true;
-  if (typeof cb === "function") cb();
-});
 
 // Barra rápida para cambiar de vaca en "Mis vacas"
 $("#vacaSwitcherBar")?.addEventListener("click", (event) => {
@@ -486,6 +401,7 @@ $("#vacaSwitcherBar")?.addEventListener("click", (event) => {
     return;
   }
 
+  const { activeEventId } = store.getState();
   if (pill.dataset.eventId && pill.dataset.eventId !== activeEventId) {
     selectEventById(pill.dataset.eventId, { switchToWorkspace: false });
   }
@@ -541,7 +457,7 @@ $("#btnDashRegistrarGasto")?.addEventListener("click", () => {
 
 $("#btnQuickParticipantes")?.addEventListener("click", () => {
   setActiveView("vacas");
-  if (currentMode !== "massive") {
+  if (store.getState().currentMode !== "massive") {
     setMode("massive");
   }
   $("#batchSection")?.scrollIntoView({
@@ -571,7 +487,7 @@ $("#btnQuickParticipantes")?.addEventListener("click", () => {
 
 // Búsqueda en Actividad
 $("#inputBuscarActividad")?.addEventListener("input", (event) => {
-  activityQuery = event.target.value;
+  store.setState({ activityQuery: event.target.value });
   redrawActivity();
 });
 
@@ -582,15 +498,16 @@ $("#inputUserName")?.addEventListener("input", (event) => {
 
 $("#profileForm")?.addEventListener("submit", (event) => {
   event.preventDefault();
-  userName = normalizeDisplayName($("#inputUserName").value);
-  const saved = setUserName(userName);
+  const nextUserName = normalizeDisplayName($("#inputUserName").value);
+  store.setState({ userName: nextUserName });
+  const saved = setUserName(nextUserName);
   redrawDashboard();
-  updateProfilePreview({ $, name: userName });
+  updateProfilePreview({ $, name: nextUserName });
   if (!saved) {
-    showStorageWarning();
+    toast.showStorageWarning();
   } else {
-    storageWarningShown = false;
-    showToast(userName ? `¡Hola, ${userName}! Nombre guardado.` : "Nombre actualizado.");
+    toast.resetStorageWarning();
+    showToast(nextUserName ? `¡Hola, ${nextUserName}! Nombre guardado.` : "Nombre actualizado.");
   }
 });
 
@@ -598,8 +515,7 @@ $("#profileForm")?.addEventListener("submit", (event) => {
 $("#statsScopeBar")?.addEventListener("click", (event) => {
   const pill = event.target.closest(".vaca-switch-pill");
   if (!pill || !pill.dataset.scope) return;
-  statsScope = pill.dataset.scope;
-  selectedStatsCategory = "";
+  store.setState({ statsScope: pill.dataset.scope, selectedStatsCategory: "" });
   redrawStats();
 });
 
@@ -607,16 +523,18 @@ $("#statsCategoryList")?.addEventListener("click", (event) => {
   const row = event.target.closest(".category-stat-row");
   if (!row || !row.dataset.category) return;
   const cat = row.dataset.category;
-  selectedStatsCategory = selectedStatsCategory === cat ? "" : cat;
+  const { selectedStatsCategory } = store.getState();
+  store.setState({ selectedStatsCategory: selectedStatsCategory === cat ? "" : cat });
   redrawStats();
 });
 
 $("#statsCategoryDetail")?.addEventListener("click", (event) => {
   const jumpBtn = event.target.closest("[data-filter-category]");
   if (jumpBtn) {
-    activityQuery = jumpBtn.dataset.filterCategory;
+    const filterValue = jumpBtn.dataset.filterCategory;
+    store.setState({ activityQuery: filterValue });
     const search = $("#inputBuscarActividad");
-    if (search) search.value = activityQuery;
+    if (search) search.value = filterValue;
     setActiveView("actividad");
     return;
   }
@@ -630,16 +548,17 @@ $("#statsCategoryDetail")?.addEventListener("click", (event) => {
 $("#statsTopPayersList")?.addEventListener("click", (event) => {
   const row = event.target.closest(".payer-stat-row");
   if (!row || !row.dataset.payer) return;
-  activityQuery = row.dataset.payer;
+  const payer = row.dataset.payer;
+  store.setState({ activityQuery: payer });
   const search = $("#inputBuscarActividad");
-  if (search) search.value = activityQuery;
+  if (search) search.value = payer;
   setActiveView("actividad");
 });
 
 $("#statsVacasSort")?.addEventListener("click", (event) => {
   const btn = event.target.closest(".sort-pill[data-sort]");
   if (!btn) return;
-  statsVacasSort = btn.dataset.sort;
+  store.setState({ statsVacasSort: btn.dataset.sort });
   redrawStats();
 });
 
@@ -648,6 +567,7 @@ $("#btnStatsNuevaVaca")?.addEventListener("click", () => {
 });
 
 $("#btnCopyStatsSummary")?.addEventListener("click", async () => {
+  const { statsScope, events } = store.getState();
   const scopedEvent = statsScope === "all" ? null : events.find((e) => e.id === statsScope);
   const scopedEvents = scopedEvent ? [scopedEvent] : events;
   const summary = computeStatsSummary(scopedEvents);
@@ -691,7 +611,7 @@ $("#categoryPills").addEventListener("click", (event) => {
   const pill = event.target.closest(".pill");
   if (!pill) return;
 
-  categoriaSeleccionada = pill.dataset.value;
+  store.setState({ categoriaSeleccionada: pill.dataset.value });
   syncCategoryPills();
 });
 
@@ -718,6 +638,7 @@ $("#expenseForm").addEventListener("submit", (event) => {
     return;
   }
 
+  const { categoriaSeleccionada, editingExpenseIndex, expenses } = store.getState();
   const nextExpense = {
     paidBy,
     description: description || "Sin descripción",
@@ -726,8 +647,9 @@ $("#expenseForm").addEventListener("submit", (event) => {
     createdAt: new Date().toISOString(),
   };
 
+  let nextExpenses;
   if (editingExpenseIndex === null) {
-    expenses.push(nextExpense);
+    nextExpenses = [...expenses, nextExpense];
     if (alias) {
       setAlias(activeEvent(), paidBy, alias);
     }
@@ -740,14 +662,17 @@ $("#expenseForm").addEventListener("submit", (event) => {
         Boolean(previous.guestRenamed) ||
         canonicalName(paidBy) !== canonicalName(previous.autoGuest);
     }
-    expenses[editingExpenseIndex] = nextExpense;
+    nextExpenses = expenses.map((item, idx) =>
+      idx === editingExpenseIndex ? nextExpense : item,
+    );
     setAlias(activeEvent(), paidBy, alias);
   }
 
+  store.setState({ expenses: nextExpenses });
   event.currentTarget.reset();
   finishExpenseEditing();
   $("#inputPaidBy").focus();
-  invalidateResults();
+  settlement.invalidateResults();
   saveState();
   redrawAll();
 });
@@ -770,15 +695,18 @@ $("#expensesList").addEventListener("click", (event) => {
   const button = event.target.closest(".delete-btn");
   if (!button) return;
 
+  const { expenses, activeEventId, editingExpenseIndex } = store.getState();
   const deletedIndex = Number(button.dataset.index);
   const deletedExpense = expenses[deletedIndex];
   const deletedEventId = activeEventId;
-  expenses.splice(deletedIndex, 1);
+  const nextExpenses = expenses.filter((_, idx) => idx !== deletedIndex);
+
+  store.setState({ expenses: nextExpenses });
   if (editingExpenseIndex !== null) {
     $("#expenseForm").reset();
     finishExpenseEditing();
   }
-  invalidateResults();
+  settlement.invalidateResults();
   saveState();
   redrawAll();
 
@@ -787,12 +715,15 @@ $("#expensesList").addEventListener("click", (event) => {
       actionLabel: "Deshacer",
       duration: 5500,
       onAction: () => {
-        const targetEvent = events.find((item) => item.id === deletedEventId);
+        const { events: currentEvents, activeEventId: currentActiveId } = store.getState();
+        const targetEvent = currentEvents.find((item) => item.id === deletedEventId);
         if (!targetEvent) return;
         const insertAt = Math.min(deletedIndex, targetEvent.expenses.length);
-        targetEvent.expenses.splice(insertAt, 0, deletedExpense);
-        if (activeEventId === deletedEventId) {
-          expenses = targetEvent.expenses;
+        const restored = [...targetEvent.expenses];
+        restored.splice(insertAt, 0, deletedExpense);
+        targetEvent.expenses = restored;
+        if (currentActiveId === deletedEventId) {
+          store.setState({ expenses: restored });
         }
         saveState();
         redrawAll();
@@ -819,19 +750,23 @@ $("#btnCancelarEdicion").addEventListener("click", () => {
 
 // Batch / participantes sin gasto
 $("#btnAgregarNoCompraron").addEventListener("click", () => {
-  const outcome = addNonBuyerNames(expenses, $("#inputNoCompraron").value);
+  const nextExpenses = [...store.getState().expenses];
+  const outcome = addNonBuyerNames(nextExpenses, $("#inputNoCompraron").value);
   if (outcome.emptyInput) {
     showToast("Pega al menos un nombre.");
     return;
   }
 
   const nowIso = new Date().toISOString();
-  expenses.slice(-outcome.addedCount).forEach((item) => {
+  nextExpenses.slice(-outcome.addedCount).forEach((item) => {
     item.createdAt ??= nowIso;
   });
 
   $("#inputNoCompraron").value = "";
-  if (outcome.addedCount > 0) invalidateResults();
+  if (outcome.addedCount > 0) {
+    store.setState({ expenses: nextExpenses });
+    settlement.invalidateResults();
+  }
   saveState();
   redrawAll();
   showToast(
@@ -865,14 +800,16 @@ function addGuestsByCount(cantidad) {
     return;
   }
 
+  const { expenses } = store.getState();
   const nowIso = new Date().toISOString();
   const newGuests = buildAutoGuests(expenses, cantidad).map((guest) => ({
     ...guest,
     createdAt: nowIso,
   }));
-  expenses.push(...newGuests);
+  const nextExpenses = [...expenses, ...newGuests];
+  store.setState({ expenses: nextExpenses });
 
-  invalidateResults();
+  settlement.invalidateResults();
   saveState();
   redrawAll();
   showToast(
@@ -912,152 +849,24 @@ $("#inputNoCompraron")?.addEventListener("keydown", (event) => {
   }
 });
 
-// Calcular liquidación
-$("#btnCalcular").addEventListener("click", async () => {
-  if (expenses.length === 0) {
-    showToast("Agrega al menos un gasto primero.");
-    return;
-  }
-
-  const button = $("#btnCalcular");
-  button.disabled = true;
-  $("#btnCalcularTexto").textContent = "Calculando...";
-
-  try {
-    const result = await calculateSplit(expenses);
-    resultadoActual = result;
-    const validTransferKeys = new Set(result.transfers.map(transferKey));
-    paidTransfers = new Set(
-      (activeEvent().paidTransfers ?? []).filter((key) => validTransferKeys.has(key)),
-    );
-    hasPendingChanges = false;
-    saveState();
-    renderCalcPreview({ $, expenses, hasPendingChanges });
-    redrawResults({ scroll: true });
-  } catch (error) {
-    console.error(error);
-    const message =
-      error instanceof TypeError
-        ? "No se pudo conectar con el servidor. Verifica que el backend esté ejecutándose."
-        : error.message;
-    showToast(`No se pudo calcular: ${message}`);
-  } finally {
-    button.disabled = false;
-    $("#btnCalcularTexto").textContent = "Calcular la vaca";
-  }
-});
-
-$("#balancesList").addEventListener("click", (event) => {
-  const button = event.target.closest(".save-guest-name-btn");
-  if (!button) return;
-
-  const row = button.closest(".balance-item");
-  const input = row?.querySelector(".guest-name-input");
-  handleRenameAutoGuest(button.dataset.person, input?.value ?? "");
-});
-
-$("#balancesList").addEventListener("keydown", (event) => {
-  if (event.key !== "Enter") return;
-  const input = event.target.closest(".guest-name-input");
-  if (!input) return;
-
-  event.preventDefault();
-  handleRenameAutoGuest(input.dataset.person, input.value);
-});
-
-$("#transfersList").addEventListener("click", async (event) => {
-  const paidButton = event.target.closest(".transfer-paid-btn");
-  if (paidButton) {
-    const key = paidButton.dataset.transferKey;
-    if (paidTransfers.has(key)) {
-      paidTransfers.delete(key);
-    } else {
-      paidTransfers.add(key);
-      if (resultadoActual && paidTransfers.size === resultadoActual.transfers.length) {
-        showToast("¡Listo! Todas las transferencias quedaron marcadas como pagadas.");
-      }
-    }
-    activeEvent().paidTransfers = [...paidTransfers];
-    saveState();
-    redrawResults({ scroll: false });
-    return;
-  }
-
-  const aliasButton = event.target.closest(".save-alias-btn");
-  if (aliasButton) {
-    const row = aliasButton.closest(".transfer-item");
-    const input = row.querySelector(".alias-input");
-    setAlias(activeEvent(), aliasButton.dataset.person, input.value);
-    saveState();
-    aliasButton.textContent = "Guardado";
-    window.setTimeout(() => {
-      aliasButton.textContent = "Guardar llave";
-    }, 1500);
-    return;
-  }
-
-  const button = event.target.closest(".copy-btn");
-  if (!button) return;
-
-  try {
-    const recipient = button.dataset.recipient;
-    const alias = getAlias(activeEvent(), recipient);
-    const text = `${button.dataset.from} le transfiere ${button.dataset.amount} a ${recipient}${
-      alias ? `. Llave o cuenta: ${alias}` : ""
-    }`;
-    await copyText(text);
-    button.textContent = "¡Copiado!";
-    window.setTimeout(() => {
-      button.textContent = "Copiar detalle";
-    }, 1500);
-  } catch {
-    showToast("No se pudo copiar el detalle.");
-  }
-});
-
-$("#btnWhatsapp").addEventListener("click", () => {
-  if (!resultadoActual) return;
-
-  const lines = ["*Resumen InDivizia*"];
-  const { min: minimumShare, max: maximumShare } = minMax(
-    resultadoActual.people.map((person) => person.fairShare),
-  );
-  lines.push(`Total: ${formatMoney(resultadoActual.total)}`);
-  lines.push(
-    minimumShare === maximumShare
-      ? `Cuota: ${formatMoney(minimumShare)} por persona`
-      : `Cuotas: entre ${formatMoney(minimumShare)} y ${formatMoney(maximumShare)}`,
-  );
-  lines.push("");
-  resultadoActual.transfers.forEach((transfer) => {
-    const alias = getAlias(activeEvent(), transfer.to);
-    lines.push(
-      `${transfer.from} le transfiere ${formatMoney(transfer.amount)} a ${transfer.to}${
-        alias ? ` (llave/cuenta: ${alias})` : ""
-      }`,
-    );
-  });
-
-  window.open(`https://wa.me/?text=${encodeURIComponent(lines.join("\n"))}`, "_blank", "noopener");
-});
-
-$("#btnLimpiarCuotas")?.addEventListener("click", () => clearQuotas());
-
+// Filtro de nombres en gastos
 $("#btnFiltrarNombres")?.addEventListener("click", () => {
-  filterPanelOpen = !filterPanelOpen;
+  const { filterPanelOpen } = store.getState();
+  const nextOpen = !filterPanelOpen;
+  store.setState({ filterPanelOpen: nextOpen });
   redrawExpenses();
-  if (filterPanelOpen) {
+  if (nextOpen) {
     $("#inputFiltroNombre").focus();
   }
 });
 
 $("#inputFiltroNombre")?.addEventListener("input", (event) => {
-  nameFilter = event.target.value;
+  store.setState({ nameFilter: event.target.value });
   redrawExpenses();
 });
 
 $("#btnQuitarFiltro")?.addEventListener("click", () => {
-  nameFilter = "";
+  store.setState({ nameFilter: "" });
   $("#inputFiltroNombre").value = "";
   redrawExpenses();
 });
@@ -1067,15 +876,15 @@ $("#nameFilterChips")?.addEventListener("click", (event) => {
   if (!chip) return;
 
   const selected = chip.dataset.name;
+  const { nameFilter } = store.getState();
   if (canonicalName(nameFilter) === canonicalName(selected)) {
-    nameFilter = "";
+    store.setState({ nameFilter: "", filterPanelOpen: true });
     $("#inputFiltroNombre").value = "";
   } else {
-    nameFilter = selected;
+    store.setState({ nameFilter: selected, filterPanelOpen: true });
     $("#inputFiltroNombre").value = selected;
   }
 
-  filterPanelOpen = true;
   redrawExpenses();
 });
 
@@ -1089,6 +898,7 @@ $("#btnCerrarEventos").addEventListener("click", () => $("#eventDialog").close("
 $("#btnCancelarEventos").addEventListener("click", () => $("#eventDialog").close("cancel"));
 
 $("#eventosList").addEventListener("click", (event) => {
+  const { events, activeEventId } = store.getState();
   const renameButton = event.target.closest(".rename-event");
   if (renameButton) {
     const eventData = events.find((item) => item.id === renameButton.dataset.eventId);
@@ -1101,7 +911,7 @@ $("#eventosList").addEventListener("click", (event) => {
     saveState();
     redrawEvents();
     redrawAll();
-    renderSummary({ $, eventData: activeEvent(), expenses });
+    renderSummary({ $, eventData: activeEvent(), expenses: store.getState().expenses });
     return;
   }
 
@@ -1115,16 +925,19 @@ $("#eventosList").addEventListener("click", (event) => {
     const eventData = events.find((item) => item.id === deleteButton.dataset.eventId);
     if (!eventData || !window.confirm(`¿Deseas eliminar la vaca “${eventData.name}”?`)) return;
 
-    events = events.filter((item) => item.id !== eventData.id);
+    const nextEvents = events.filter((item) => item.id !== eventData.id);
+    store.setState({ events: nextEvents });
     if (activeEventId === eventData.id) {
-      activeEventId = events[0].id;
-      expenses = events[0].expenses;
-      invalidateResults({ clearPaidTransfers: false });
-      paidTransfers = new Set(events[0].paidTransfers ?? []);
+      store.setState({
+        activeEventId: nextEvents[0].id,
+        expenses: nextEvents[0].expenses,
+      });
+      settlement.invalidateResults({ clearPaidTransfers: false });
+      store.setState({ paidTransfers: new Set(nextEvents[0].paidTransfers ?? []) });
       $("#expenseForm").reset();
       finishExpenseEditing();
       resetNameFilter();
-      setMode(events[0].mode || "massive", { persist: false });
+      setMode(nextEvents[0].mode || "massive", { persist: false });
     }
 
     saveState();
@@ -1143,7 +956,7 @@ $("#eventTypePills").addEventListener("click", (event) => {
   const option = event.target.closest(".event-type");
   if (!option) return;
 
-  tipoEventoSeleccionado = option.dataset.type;
+  store.setState({ tipoEventoSeleccionado: option.dataset.type });
   syncEventTypePills();
 });
 
@@ -1162,6 +975,7 @@ $("#eventDialogForm").addEventListener("submit", (event) => {
     return;
   }
 
+  const { events, tipoEventoSeleccionado } = store.getState();
   const newEvent = {
     id: generateId(),
     name,
@@ -1173,10 +987,12 @@ $("#eventDialogForm").addEventListener("submit", (event) => {
     expenses: [],
   };
 
-  events.push(newEvent);
-  activeEventId = newEvent.id;
-  expenses = newEvent.expenses;
-  invalidateResults();
+  store.setState({
+    events: [...events, newEvent],
+    activeEventId: newEvent.id,
+    expenses: newEvent.expenses,
+  });
+  settlement.invalidateResults();
   resetNameFilter();
   setMode("massive", { persist: false });
   saveState();
@@ -1187,58 +1003,10 @@ $("#eventDialogForm").addEventListener("submit", (event) => {
   showToast(`Vaca “${name}” creada.`);
 });
 
-// Exportar / Importar JSON
-$("#btnExportarEventos")?.addEventListener("click", exportBackupFile);
-$("#btnStatsExportar")?.addEventListener("click", exportBackupFile);
-
-$("#btnImportarEventos")?.addEventListener("click", () => {
-  $("#inputImportarEventos")?.click();
-});
-$("#btnStatsImportar")?.addEventListener("click", () => {
-  $("#inputImportarEventos")?.click();
-});
-
-$("#inputImportarEventos")?.addEventListener("change", async (event) => {
-  const input = event.currentTarget;
-  const file = input.files?.[0];
-  input.value = "";
-  if (!file) return;
-
-  try {
-    const text = await file.text();
-    const backup = parseBackup(text);
-    const confirmed = window.confirm(
-      `Se reemplazarán las vacas actuales por ${backup.events.length} ${
-        backup.events.length === 1 ? "vaca" : "vacas"
-      } del archivo. ¿Continuar?`,
-    );
-    if (!confirmed) return;
-
-    events = backup.events;
-    activeEventId = backup.activeEventId;
-    statsScope = "all";
-    selectedStatsCategory = "";
-    expenses = activeEvent().expenses;
-    invalidateResults({ clearPaidTransfers: false });
-    paidTransfers = new Set(activeEvent().paidTransfers ?? []);
-    $("#expenseForm").reset();
-    finishExpenseEditing();
-    resetNameFilter();
-    setMode(activeEvent().mode || "massive", { persist: false });
-    saveState();
-    redrawEvents();
-    redrawAll();
-    if ($("#eventDialog").open) $("#eventDialog").close();
-    showToast(`Importadas ${events.length} ${events.length === 1 ? "vaca" : "vacas"}.`);
-  } catch (error) {
-    showToast(error.message || "No se pudo importar el archivo.");
-  }
-});
-
 // Inicialización
 syncCategoryPills();
 syncEventTypePills();
-setMode(currentMode, { persist: false });
+setMode(store.getState().currentMode, { persist: false });
 redrawAll();
 setActiveView("inicio", { scroll: false });
-if (hasStorageWarning()) showStorageWarning();
+if (hasStorageWarning()) toast.showStorageWarning();
